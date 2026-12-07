@@ -1,0 +1,176 @@
+﻿from __future__ import annotations
+
+import json
+import os
+import platform
+import socket
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict
+
+from cybershield.defense.firewall import block_ip, is_admin, unblock_ip
+from cybershield.monitor.network_monitor import get_connections, get_listening_ports
+from cybershield.monitor.process_monitor import get_processes, get_top_network_processes
+from cybershield.scanner.local_scan import quick_local_scan
+
+BANNER = r"""
+  ____      _               ____  _     _      _     _      _    ___ 
+ / ___|   _| |__   ___ _ __/ ___|| |__ (_) ___| | __| |    / \  |_ _|
+| |  | | | | '_ \ / _ \ '__\___ \| '_ \| |/ _ \ |/ _` |   / _ \  | | 
+| |__| |_| | |_) |  __/ |   ___) | | | | |  __/ | (_| |  / ___ \ | | 
+ \____\__, |_.__/ \___|_|  |____/|_| |_|_|\___|_|\__,_| /_/   \_\___|
+      |___/  Local-first Cyber Defense Agent (MVP)
+"""
+
+
+def _print_table(rows: list[dict[str, Any]], columns: list[str], max_rows: int = 20) -> None:
+    if not rows:
+        print("(no data)")
+        return
+    if isinstance(rows[0], dict) and "error" in rows[0]:
+        print(f"⚠️  {rows[0]['error']}")
+        return
+    rows = rows[:max_rows]
+    widths = {c: len(c) for c in columns}
+    for r in rows:
+        for c in columns:
+            widths[c] = max(widths[c], len(str(r.get(c, ""))))
+    header = "  ".join(c.ljust(widths[c]) for c in columns)
+    sep = "  ".join("-" * widths[c] for c in columns)
+    print(header)
+    print(sep)
+    for r in rows:
+        print("  ".join(str(r.get(c, "")).ljust(widths[c]) for c in columns))
+
+
+def cmd_status() -> Dict[str, Any]:
+    return {
+        "hostname": socket.gethostname(),
+        "platform": platform.platform(),
+        "python": platform.python_version(),
+        "is_admin": is_admin(),
+        "time_utc": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def cmd_report() -> Path:
+    report = {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "status": cmd_status(),
+        "listening_ports": get_listening_ports(limit=50),
+        "connections": get_connections(limit=50),
+        "top_processes": get_processes(limit=15),
+        "top_network_processes": get_top_network_processes(limit=10),
+        "local_scan": quick_local_scan(),
+    }
+    reports_dir = Path(__file__).resolve().parents[2] / "reports"
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    name = f"report-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
+    path = reports_dir / name
+    path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def handle(command: str) -> bool:
+    parts = command.strip().split()
+    if not parts:
+        return True
+    cmd = parts[0].lower()
+    args = parts[1:]
+
+    if cmd in {"exit", "quit"}:
+        print("👋 Bye. Stay safe.")
+        return False
+    if cmd == "help":
+        print("Commands:")
+        print("  status                 - system snapshot")
+        print("  connections            - active network connections")
+        print("  ports                  - listening ports")
+        print("  processes              - top processes (CPU/mem)")
+        print("  netproc                - processes with most network connections")
+        print("  scan local             - quick local security checks")
+        print("  block <ip>             - block outbound IP via Windows Firewall (admin)")
+        print("  unblock <ip>           - remove CyberShield block rule (admin)")
+        print("  report                 - save JSON report to reports/")
+        print("  help                   - show this help")
+        print("  exit                   - quit")
+        return True
+    if cmd == "status":
+        s = cmd_status()
+        for k, v in s.items():
+            print(f"{k}: {v}")
+        if not s["is_admin"]:
+            print("⚠️  Not running as Administrator. Scans work, but firewall block/unblock needs admin.")
+        return True
+    if cmd == "connections":
+        rows = get_connections(limit=30)
+        _print_table(rows, ["pid", "process", "laddr", "raddr", "status"])
+        return True
+    if cmd == "ports":
+        rows = get_listening_ports(limit=40)
+        _print_table(rows, ["proto", "address", "port", "pid", "process"])
+        return True
+    if cmd == "processes":
+        rows = get_processes(limit=15)
+        _print_table(rows, ["pid", "name", "cpu_percent", "mem_percent", "user"])
+        return True
+    if cmd == "netproc":
+        rows = get_top_network_processes(limit=15)
+        _print_table(rows, ["pid", "name", "connections", "remote_hosts"])
+        return True
+    if cmd == "scan" and (len(args) == 0 or args[0].lower() == "local"):
+        result = quick_local_scan()
+        print(f"Host: {result['hostname']} ({result['host']})")
+        print(f"Platform: {result['platform']}")
+        print("\nFindings:")
+        for f in result["findings"]:
+            icon = "⚠️" if f["level"] == "warning" else "✅"
+            print(f"  {icon} {f['message']}")
+        print("\nListening ports (sample):")
+        ports = result.get("listening_ports", [])
+        _print_table(ports if ports else [], ["port", "service", "process", "address"], max_rows=20)
+        return True
+    if cmd == "block":
+        if not args:
+            print("Usage: block <ip>")
+            return True
+        ip = args[0]
+        confirm = input(f"Block outbound traffic to {ip}? (yes/no): ").strip().lower()
+        if confirm not in {"y", "yes"}:
+            print("Cancelled.")
+            return True
+        res = block_ip(ip)
+        print(("✅ " if res.get("ok") else "❌ ") + str(res.get("message") or res.get("error")))
+        return True
+    if cmd == "unblock":
+        if not args:
+            print("Usage: unblock <ip>")
+            return True
+        ip = args[0]
+        res = unblock_ip(ip)
+        print(("✅ " if res.get("ok") else "❌ ") + str(res.get("message") or res.get("error")))
+        return True
+    if cmd == "report":
+        path = cmd_report()
+        print(f"✅ Report saved: {path}")
+        return True
+
+    print("❌ Unknown command. Type 'help'.")
+    return True
+
+
+def main() -> None:
+    print(BANNER)
+    print("Type 'help' for commands. Defensive/local-device use only.\n")
+    while True:
+        try:
+            cmd = input("cybershield> ")
+        except (EOFError, KeyboardInterrupt):
+            print("\n👋 Bye.")
+            break
+        if not handle(cmd):
+            break
+
+
+if __name__ == "__main__":
+    main()
