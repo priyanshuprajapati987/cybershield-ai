@@ -10,10 +10,17 @@ from typing import Any, Dict
 from cybershield.agent.brain import ask_jarvis
 from cybershield.config import load_config, save_default_config
 from cybershield.defense.firewall import block_ip, is_admin, unblock_ip
-from cybershield.monitor.network_monitor import get_connections, get_listening_ports
-from cybershield.monitor.process_monitor import get_processes, get_top_network_processes
-from cybershield.monitor.watch import watch_connections
-from cybershield.scanner.local_scan import quick_local_scan
+
+try:
+    from cybershield.monitor.network_monitor import get_connections, get_listening_ports
+    from cybershield.monitor.process_monitor import get_processes, get_top_network_processes
+    from cybershield.monitor.watch import watch_connections
+    from cybershield.scanner.local_scan import quick_local_scan
+except ModuleNotFoundError as e:
+    missing = getattr(e, "name", "dependency")
+    raise SystemExit(
+        f"Missing dependency: {missing}. Install requirements first: pip install -r requirements.txt"
+    )
 
 BANNER = r"""
   ____      _               ____  _     _      _     _      _    ___ 

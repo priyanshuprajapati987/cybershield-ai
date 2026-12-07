@@ -20,3 +20,6 @@ Thumbs.db
 reports/*.json
 reports/*.txt
 *.log
+
+# Local runtime config
+cybershield/config.json
