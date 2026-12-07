@@ -1,16 +1,18 @@
 ﻿from __future__ import annotations
 
 import json
-import os
 import platform
 import socket
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict
 
+from cybershield.agent.brain import ask_jarvis
+from cybershield.config import load_config, save_default_config
 from cybershield.defense.firewall import block_ip, is_admin, unblock_ip
 from cybershield.monitor.network_monitor import get_connections, get_listening_ports
 from cybershield.monitor.process_monitor import get_processes, get_top_network_processes
+from cybershield.monitor.watch import watch_connections
 from cybershield.scanner.local_scan import quick_local_scan
 
 BANNER = r"""
@@ -44,12 +46,25 @@ def _print_table(rows: list[dict[str, Any]], columns: list[str], max_rows: int =
 
 
 def cmd_status() -> Dict[str, Any]:
+    cfg = load_config()
     return {
         "hostname": socket.gethostname(),
         "platform": platform.platform(),
         "python": platform.python_version(),
         "is_admin": is_admin(),
         "time_utc": datetime.now(timezone.utc).isoformat(),
+        "ollama_model": cfg.ollama_model,
+        "auto_block": cfg.auto_block,
+    }
+
+
+def _context_snapshot() -> Dict[str, Any]:
+    return {
+        "status": cmd_status(),
+        "listening_ports": get_listening_ports(limit=30),
+        "connections": get_connections(limit=30),
+        "top_network_processes": get_top_network_processes(limit=10),
+        "local_scan": quick_local_scan(),
     }
 
 
@@ -72,9 +87,10 @@ def cmd_report() -> Path:
 
 
 def handle(command: str) -> bool:
-    parts = command.strip().split()
-    if not parts:
+    raw = command.strip()
+    if not raw:
         return True
+    parts = raw.split()
     cmd = parts[0].lower()
     args = parts[1:]
 
@@ -89,9 +105,12 @@ def handle(command: str) -> bool:
         print("  processes              - top processes (CPU/mem)")
         print("  netproc                - processes with most network connections")
         print("  scan local             - quick local security checks")
-        print("  block <ip>             - block outbound IP via Windows Firewall (admin)")
-        print("  unblock <ip>           - remove CyberShield block rule (admin)")
+        print("  watch [seconds]        - watch NEW connections in real time (Ctrl+C to stop)")
+        print("  ask <question>         - ask Jarvis (uses local Ollama if available, else rules)")
+        print("  block <ip>             - block outbound IP via Windows Firewall (asks confirmation)")
+        print("  unblock <ip>           - remove CyberShield block rule")
         print("  report                 - save JSON report to reports/")
+        print("  config                 - create/show config.json")
         print("  help                   - show this help")
         print("  exit                   - quit")
         return True
@@ -130,6 +149,26 @@ def handle(command: str) -> bool:
         ports = result.get("listening_ports", [])
         _print_table(ports if ports else [], ["port", "service", "process", "address"], max_rows=20)
         return True
+    if cmd == "watch":
+        seconds = 5
+        if args:
+            try:
+                seconds = max(2, int(args[0]))
+            except ValueError:
+                print("Usage: watch [seconds]")
+                return True
+        watch_connections(interval=seconds)
+        return True
+    if cmd == "ask":
+        question = raw[len(parts[0]):].strip()
+        if not question:
+            print("Usage: ask <question>")
+            return True
+        print("🤖 Thinking locally...")
+        ctx = _context_snapshot()
+        answer = ask_jarvis(question, ctx)
+        print("\n" + answer + "\n")
+        return True
     if cmd == "block":
         if not args:
             print("Usage: block <ip>")
@@ -154,12 +193,18 @@ def handle(command: str) -> bool:
         path = cmd_report()
         print(f"✅ Report saved: {path}")
         return True
+    if cmd == "config":
+        path = save_default_config()
+        print(f"✅ Config: {path}")
+        print(json.dumps(load_config().__dict__, indent=2))
+        return True
 
     print("❌ Unknown command. Type 'help'.")
     return True
 
 
 def main() -> None:
+    save_default_config()
     print(BANNER)
     print("Type 'help' for commands. Defensive/local-device use only.\n")
     while True:
