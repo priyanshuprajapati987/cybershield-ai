@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict
 
+from cybershield.console import force_utf8_output
 from cybershield.agent.brain import ask_jarvis
 from cybershield.config import load_config, save_default_config
 from cybershield.defense.firewall import block_ip, is_admin, unblock_ip
@@ -112,6 +113,9 @@ def handle(command: str) -> bool:
         print("  processes              - top processes (CPU/mem)")
         print("  netproc                - processes with most network connections")
         print("  scan local             - quick local security checks")
+        print("  risk                   - risk score + findings (0-100)")
+        print("  service [seconds]      - background monitor with alerts (Ctrl+C to stop)")
+        print("  alerts [n]             - show last n alerts (default 10)")
         print("  watch [seconds]        - watch NEW connections in real time (Ctrl+C to stop)")
         print("  ask <question>         - ask Jarvis (uses local Ollama if available, else rules)")
         print("  block <ip>             - block outbound IP via Windows Firewall (asks confirmation)")
@@ -155,6 +159,50 @@ def handle(command: str) -> bool:
         print("\nListening ports (sample):")
         ports = result.get("listening_ports", [])
         _print_table(ports if ports else [], ["port", "service", "process", "address"], max_rows=20)
+        return True
+    if cmd == "risk":
+        from cybershield.agent.service import evaluate_snapshot, take_snapshot
+        report = evaluate_snapshot(take_snapshot())
+        sev_icon = {"critical": "🔴", "high": "🟠", "medium": "🟡", "low": "🔵", "ok": "✅"}.get(
+            report["severity"], "•"
+        )
+        print(f"{sev_icon} Risk score: {report['score']}/100  ({report['severity']})")
+        if not report["findings"]:
+            print("No findings.")
+        for f in report["findings"]:
+            print(f"  [{f['level'].upper():8}] {f['title']}")
+            print(f"             {f['detail']}")
+            if f.get("action"):
+                print(f"             → {f['action']}")
+        return True
+    if cmd == "alerts":
+        from cybershield.agent.service import recent_alerts
+        n = 10
+        if args:
+            try:
+                n = max(1, int(args[0]))
+            except ValueError:
+                print("Usage: alerts [n]")
+                return True
+        rows = recent_alerts(n)
+        if not rows:
+            print("(no alerts yet — run `service` to start monitoring)")
+            return True
+        for a in rows:
+            print(f"[{a.get('time', '')[:19]}] {str(a.get('level', '')).upper():8} {a.get('message', '')}")
+            if a.get("suggest"):
+                print(f"            → suggestion: {a['suggest']}")
+        return True
+    if cmd == "service":
+        seconds = 0
+        if args:
+            try:
+                seconds = max(3, int(args[0]))
+            except ValueError:
+                print("Usage: service [seconds]")
+                return True
+        from cybershield.agent.service import run_service
+        run_service(interval=seconds or None)
         return True
     if cmd == "watch":
         seconds = 5
@@ -210,7 +258,13 @@ def handle(command: str) -> bool:
     return True
 
 
+def _force_utf8_output() -> None:
+    """Windows consoles often default to cp1252 which cannot print emoji."""
+    force_utf8_output()
+
+
 def main() -> None:
+    _force_utf8_output()
     save_default_config()
     print(BANNER)
     print("Type 'help' for commands. Defensive/local-device use only.\n")

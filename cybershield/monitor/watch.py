@@ -5,6 +5,7 @@ from typing import Dict, Set, Tuple
 
 from cybershield.monitor.network_monitor import get_connections
 from cybershield.config import load_config
+from cybershield.console import force_utf8_output
 
 
 def _conn_key(c: dict) -> Tuple:
@@ -15,6 +16,7 @@ def watch_connections(interval: int = 5, max_cycles: int = 0) -> None:
     """Watch for NEW outbound connections. Defensive monitoring only.
     max_cycles=0 means run until Ctrl+C.
     """
+    force_utf8_output()
     cfg = load_config()
     interval = max(2, int(interval or cfg.poll_seconds))
     print(f"👁️  Watching connections every {interval}s. Press Ctrl+C to stop.")

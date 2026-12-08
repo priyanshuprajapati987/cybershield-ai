@@ -1,4 +1,4 @@
-﻿# Python
+# Python
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -22,4 +22,5 @@ reports/*.txt
 *.log
 
 # Local runtime config
-cybershield/config.json
+config.json
+reports/alerts.jsonl

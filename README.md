@@ -1,45 +1,60 @@
 # CyberShield AI (Jarvis-style, local-first)
 
 Local-first cybersecurity agent MVP for **your own devices** (Windows first).
-It scans, monitors, explains risks in simple terms, and can block suspicious connections using Windows Firewall (with confirmation by default).
+It scans, monitors, scores risk, explains findings, and can block suspicious connections using Windows Firewall (confirmation required).
 
-> ⚠️ Authorized/defensive use only. This project is for protecting devices you own/manage. It does **not** include hacking/attack features.
+> ⚠️ Authorized/defensive use only. This project protects devices you own/manage. It does **not** include hacking/attack features.
 
 ## What this MVP does
-- **Network monitor:** shows active connections and listening ports
-- **Process monitor:** shows running processes and suspicious high-network activity hints
-- **Local scan:** quick local port/config checks on your own machine
-- **Defend:** block/unblock an IP via Windows Firewall (`netsh`)
-- **Jarvis CLI:** simple command interface (Ollama-ready hook for later)
+- **Network monitor:** active connections + listening ports
+- **Process monitor:** top processes + processes with most network activity
+- **Risk scoring:** transparent 0-100 score with reasons + fix suggestions (`risk`)
+- **Background agent:** continuous monitoring with alerts (`service`, `alerts`)
+- **Local scan:** quick local security checks
+- **Defend:** block/unblock an IP via Windows Firewall (`netsh`) with confirmation
+- **Jarvis brain:** `ask ...` uses local **Ollama** if available, else offline rule-based fallback
+- **Reports:** JSON reports + alert log (`reports/`)
 
 ## Quick start (Windows)
 ```powershell
 cd "D:\cyber shield"
-py -3 -m venv .venv
+python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 python -m cybershield.agent.cli
 ```
+> If `python` is not on PATH, use your install path, e.g.
+> `C:\Users\<you>\AppData\Local\Programs\Python\Python312\python.exe`
 
-## Jarvis commands
+## Commands
 - `status` — system snapshot
-- `connections` — active network connections
-- `ports` — listening ports
-- `processes` — top processes
-- `netproc` — processes with most network connections
+- `connections` / `ports` — network view
+- `processes` / `netproc` — process view
 - `scan local` — quick local security checks
-- `block <ip>` — block IP in Windows Firewall (asks confirmation)
-- `unblock <ip>` — remove block rule
-- `report` — save a JSON report to `reports/`
+- `risk` — risk score 0-100 + findings with fix suggestions
+- `service [seconds]` — background monitor with alerts (safe mode, no auto-block)
+- `alerts [n]` — recent alerts (`reports/alerts.jsonl`)
+- `watch [seconds]` — real-time NEW connection monitor
+- `ask <question>` — Jarvis explanation (local Ollama or fallback)
+- `block <ip>` / `unblock <ip>` — firewall block/unblock (admin, confirmation)
+- `report` — save JSON report to `reports/`
+- `config` — show/create config
 - `help` / `exit`
 
+## Run tests
+```powershell
+python -m unittest discover -s tests -v
+```
+
 ## Notes
-- Blocking needs **Administrator** PowerShell/CMD.
-- This is an MVP foundation for a PC/mobile protection product (local-first).
+- Firewall block/unblock needs an **Administrator** terminal.
+- Default is safe: **no auto-block**. You confirm before blocking.
+- Config file: `cybershield/config.json` (auto-created, gitignored).
+- Alerts: `reports/alerts.jsonl` (gitignored).
 
 ## Roadmap
-- [ ] Real-time alerts & background agent
-- [ ] Better detection rules / anomaly scoring
+- [x] Real-time alerts & background agent
+- [x] Better detection rules / anomaly scoring
 - [ ] Local LLM (Ollama) command + explanation layer
 - [ ] Android agent (network protection)
 - [ ] Central dashboard & multi-device management
