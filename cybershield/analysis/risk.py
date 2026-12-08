@@ -154,6 +154,7 @@ def score_snapshot(
     new_connections: Optional[List[Dict[str, Any]]] = None,
     top_network_processes: Optional[List[Dict[str, Any]]] = None,
     allowlist: Optional[List[str]] = None,
+    extra_findings: Optional[List[Dict[str, Any]]] = None,
 ) -> RiskReport:
     findings: List[RiskFinding] = []
     findings += score_listening_ports(listening)
@@ -161,6 +162,19 @@ def score_snapshot(
         findings += score_new_connections(new_connections, allowlist)
     if top_network_processes:
         findings += score_process_activity(top_network_processes)
+    for f in extra_findings or []:
+        try:
+            findings.append(
+                RiskFinding(
+                    level=str(f.get("level", "low")),
+                    points=int(f.get("points", 0)),
+                    title=str(f.get("title", "")),
+                    detail=str(f.get("detail", "")),
+                    action=str(f.get("action", "")),
+                )
+            )
+        except Exception:
+            continue
 
     total = min(100, sum(f.points for f in findings))
     # de-duplicate identical titles (keeps the strongest signal)

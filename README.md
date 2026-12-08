@@ -8,8 +8,10 @@ It scans, monitors, scores risk, explains findings, and can block suspicious con
 ## What this MVP does
 - **Network monitor:** active connections + listening ports
 - **Process monitor:** top processes + processes with most network activity
+- **Signature check:** detects unsigned/tampered binaries among network-active processes (`verify`)
 - **Risk scoring:** transparent 0-100 score with reasons + fix suggestions (`risk`)
 - **Background agent:** continuous monitoring with alerts (`service`, `alerts`)
+- **Desktop alerts:** Windows toast notifications on high/critical findings
 - **Local scan:** quick local security checks
 - **Defend:** block/unblock an IP via Windows Firewall (`netsh`) with confirmation
 - **Jarvis brain:** `ask ...` uses local **Ollama** if available, else offline rule-based fallback
@@ -32,6 +34,7 @@ python -m cybershield.agent.cli
 - `processes` / `netproc` — process view
 - `scan local` — quick local security checks
 - `risk` — risk score 0-100 + findings with fix suggestions
+- `verify` — signature check of network-active processes (unsigned/tampered detection)
 - `service [seconds]` — background monitor with alerts (safe mode, no auto-block)
 - `alerts [n]` — recent alerts (`reports/alerts.jsonl`)
 - `watch [seconds]` — real-time NEW connection monitor

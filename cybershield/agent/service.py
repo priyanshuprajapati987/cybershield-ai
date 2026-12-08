@@ -71,11 +71,19 @@ def take_snapshot() -> Dict[str, Any]:
 
 def evaluate_snapshot(snap: Dict[str, Any], new_conns: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     cfg = load_config()
+    extra: List[Dict[str, Any]] = []
+    if cfg.check_signatures and snap.get("top_net"):
+        try:
+            from cybershield.analysis.process_check import findings_for
+            extra = findings_for(snap["top_net"])
+        except Exception:
+            extra = []
     report = score_snapshot(
         listening=snap["listening"],
         new_connections=new_conns or [],
         top_network_processes=snap["top_net"],
         allowlist=cfg.allowlist_ips,
+        extra_findings=extra,
     )
     return report.to_dict()
 
@@ -91,6 +99,12 @@ def _emit(level: str, message: str, extra: Optional[Dict[str, Any]] = None) -> D
     record_alert(alert)
     icon = {"critical": "🔴", "high": "🟠", "medium": "🟡", "low": "🔵", "info": "ℹ️"}.get(level, "•")
     print(f"{icon} [{level.upper()}] {message}")
+    if level in {"high", "critical"} and load_config().toast_alerts:
+        try:
+            from cybershield.notify import toast
+            toast(f"CyberShield: {level.upper()}", message)
+        except Exception:
+            pass
     return alert
 
 
@@ -138,16 +152,14 @@ def run_service(interval: Optional[int] = None, max_cycles: int = 0) -> None:
                 remote_ip = raddr.split(":")[0] if ":" in raddr else raddr
                 if remote_ip in (cfg.allowlist_ips or []) or remote_ip in {"-", "*"}:
                     continue
-                # Ignore routine web/DNS traffic from known processes (browser etc.)
+                # Ignore routine web/DNS traffic (browsers, system DNS)
                 try:
                     remote_port = int(raddr.rsplit(":", 1)[1])
                 except (IndexError, ValueError):
                     remote_port = 0
                 proc = c.get("process") or "-"
-                if proc != "-" and remote_port in safe_ports:
+                if remote_port in safe_ports:
                     continue
-                if remote_port == 53:
-                    continue  # DNS lookups are routine
                 _emit(
                     "low",
                     f"New connection: {proc} (pid {c.get('pid')}) -> {raddr}",

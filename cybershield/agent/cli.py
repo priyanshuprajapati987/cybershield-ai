@@ -114,6 +114,7 @@ def handle(command: str) -> bool:
         print("  netproc                - processes with most network connections")
         print("  scan local             - quick local security checks")
         print("  risk                   - risk score + findings (0-100)")
+        print("  verify                 - check signatures of network-active processes")
         print("  service [seconds]      - background monitor with alerts (Ctrl+C to stop)")
         print("  alerts [n]             - show last n alerts (default 10)")
         print("  watch [seconds]        - watch NEW connections in real time (Ctrl+C to stop)")
@@ -174,6 +175,27 @@ def handle(command: str) -> bool:
             print(f"             {f['detail']}")
             if f.get("action"):
                 print(f"             → {f['action']}")
+        return True
+    if cmd == "verify":
+        from cybershield.analysis.process_check import check_pids
+        from cybershield.monitor.process_monitor import get_top_network_processes
+        print("Checking signatures of network-active processes...")
+        top = get_top_network_processes(limit=15)
+        pids = [int(p["pid"]) for p in top if isinstance(p, dict) and p.get("pid")][:15]
+        names = {int(p["pid"]): p.get("name", "?") for p in top if isinstance(p, dict)}
+        details = check_pids(pids)
+        rows = [
+            {
+                "pid": pid,
+                "name": names.get(pid, "?"),
+                "signature": info.get("signature", "?"),
+                "path": info.get("path", "-"),
+            }
+            for pid, info in details.items()
+        ]
+        _print_table(rows, ["pid", "name", "signature", "path"], max_rows=15)
+        risky = [r for r in rows if r["signature"] in {"NotSigned", "NotTrusted", "HashMismatch", "UNKNOWN", "NOT_FOUND"}]
+        print(f"\n{len(risky)} process(es) need a closer look." if risky else "\nAll checked processes are signed & valid.")
         return True
     if cmd == "alerts":
         from cybershield.agent.service import recent_alerts

@@ -24,3 +24,4 @@ reports/*.txt
 # Local runtime config
 config.json
 reports/alerts.jsonl
+reports/.sigcache.json

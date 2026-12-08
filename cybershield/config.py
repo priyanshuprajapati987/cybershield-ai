@@ -15,6 +15,8 @@ class Config:
     ollama_model: str = "llama3.2"
     allowlist_ips: List[str] = None  # type: ignore[assignment]
     auto_block: bool = False  # always keep False by default for safety
+    check_signatures: bool = True
+    toast_alerts: bool = True
 
     def __post_init__(self) -> None:
         if self.allowlist_ips is None:
