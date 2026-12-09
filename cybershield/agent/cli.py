@@ -140,6 +140,7 @@ def handle(command: str) -> bool:
         print("  stop <pid>             - stop a suspicious process (asks confirmation)")
         print("  quarantine <path>      - move a file into local quarantine (restorable)")
         print("  q-list / q-restore <id>- list / restore quarantined files")
+        print("  dashboard [port]       - local web dashboard (default http://127.0.0.1:8787)")
         print("  (any other sentence)   - natural language question, e.g. 'abhi risk kya hai?'")
         print("  block <ip>             - block outbound IP via Windows Firewall (asks confirmation)")
         print("  unblock <ip>           - remove CyberShield block rule")
@@ -407,6 +408,17 @@ def handle(command: str) -> bool:
                 print(f"  {i}. {s['finding']}")
                 print(f"     → {s['command']}   ({s['hint']})")
             return True
+    if cmd == "dashboard":
+        port = 8787
+        if args:
+            try:
+                port = int(args[0])
+            except ValueError:
+                print("Usage: dashboard [port]")
+                return True
+        from cybershield.dashboard import run_dashboard
+        run_dashboard(port=port)
+        return True
 
     # Natural language: unknown input with spaces/'?' goes straight to Jarvis
     if load_config().natural_commands and (" " in raw or raw.endswith("?")):

@@ -44,6 +44,10 @@ python -m cybershield.agent.cli
 - **Natural language** — any sentence works, e.g. `abhi risk kya hai?`, `kaise block karun?`
 - `block <ip>` / `unblock <ip>` — firewall block/unblock (admin, confirmation)
 - `install` / `uninstall` / `protect` — auto-start protection at login (hidden background service)
+- `actions` — one-click action suggestions for current findings
+- `stop <pid>` — stop a suspicious process (asks confirmation)
+- `quarantine <path>` — move a file to local quarantine (`.quarantined`, restorable)
+- `q-list` / `q-restore <id>` — list / restore quarantined files
 - `report` — save JSON report to `reports/`
 - `config` — show/create config
 - `help` / `exit`
@@ -52,6 +56,13 @@ python -m cybershield.agent.cli
 ```powershell
 python -m unittest discover -s tests -v
 ```
+
+## Containment (defensive, own device only)
+- `stop <pid>` — terminates a process after explicit confirmation (protected PIDs refused).
+- `quarantine <path>` — moves a file into `quarantine/` (renamed `*.quarantined`, SHA-256 logged,
+  system folders refused). `q-list` / `q-restore <id>` to inspect and undo.
+- `actions` — maps current risk findings to safe next commands.
+- Everything is logged locally (audit trail).
 
 ## Jarvis brain (100% local)
 - Detects local **Ollama** automatically (`brain` command shows models).
