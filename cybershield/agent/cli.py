@@ -1,8 +1,9 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import json
 import platform
 import socket
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict
@@ -123,6 +124,9 @@ def handle(command: str) -> bool:
         print("  unblock <ip>           - remove CyberShield block rule")
         print("  report                 - save JSON report to reports/")
         print("  config                 - create/show config.json")
+        print("  install                - auto-start protection at login (hidden)")
+        print("  uninstall              - remove auto-start protection")
+        print("  protect                - show protection/auto-start status")
         print("  help                   - show this help")
         print("  exit                   - quit")
         return True
@@ -275,6 +279,24 @@ def handle(command: str) -> bool:
         print(f"✅ Config: {path}")
         print(json.dumps(load_config().__dict__, indent=2))
         return True
+    if cmd in {"install", "uninstall"}:
+        from cybershield.agent import installer
+        res = installer.install() if cmd == "install" else installer.uninstall()
+        print(("✅ " if res.get("ok") else "❌ ") + str(res.get("message") or res.get("error")))
+        for key in ("startup_entry", "launcher", "removed"):
+            if res.get(key):
+                print(f"   {key}: {res[key]}")
+        if res.get("note"):
+            print(f"   note: {res['note']}")
+        return True
+    if cmd == "protect":
+        from cybershield.agent import installer
+        st = installer.status()
+        print(f"auto-start installed: {st['installed']}")
+        print(f"  startup entry: {st['startup_entry']} (exists={st['entry_exists']})")
+        print(f"  launcher:      exists={st['launcher_exists']}")
+        print(f"  project root:  {st['project_root']}")
+        return True
 
     print("❌ Unknown command. Type 'help'.")
     return True
@@ -285,7 +307,35 @@ def _force_utf8_output() -> None:
     force_utf8_output()
 
 
+def _redirect_service_output() -> None:
+    """pythonw has no console: send service output to reports/service.log."""
+    log = Path(__file__).resolve().parents[2] / "reports" / "service.log"
+    try:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        sys.stdout = log.open("a", encoding="utf-8", errors="replace")  # type: ignore[assignment]
+        sys.stderr = sys.stdout
+    except Exception:
+        pass
+
+
 def main() -> None:
+    argv = sys.argv[1:]
+
+    if "--service" in argv:
+        if sys.stdout is None:
+            _redirect_service_output()
+        _force_utf8_output()
+        save_default_config()
+        from cybershield.agent.service import run_service
+        run_service()
+        return
+    if "--install" in argv or "--uninstall" in argv:
+        _force_utf8_output()
+        from cybershield.agent import installer
+        res = installer.install() if "--install" in argv else installer.uninstall()
+        print(("✅ " if res.get("ok") else "❌ ") + str(res.get("message") or res.get("error")))
+        return
+
     _force_utf8_output()
     save_default_config()
     print(BANNER)

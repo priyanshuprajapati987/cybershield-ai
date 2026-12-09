@@ -126,6 +126,8 @@ def run_service(interval: Optional[int] = None, max_cycles: int = 0) -> None:
 
     seen = {_conn_key(c) for c in snap["connections"]}
     last_score = risk["score"]
+    last_severity = risk["severity"] if risk["score"] >= 45 else "ok"
+    last_alert_ts = time.time()
     cycles = 0
     try:
         while True:
@@ -167,14 +169,22 @@ def run_service(interval: Optional[int] = None, max_cycles: int = 0) -> None:
                      "suggest": f"block {remote_ip}"},
                 )
 
-            # Risk level changes (alert only when the score actually moves)
-            if score >= 45 and score != last_score:
+            # Risk alerts: only when severity worsens, or every 10 min (avoid toast spam)
+            sev = risk["severity"]
+            order = {"ok": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+            now_ts = time.time()
+            worsened = order.get(sev, 0) > order.get(last_severity or "ok", 0)
+            due = now_ts - last_alert_ts >= 600
+            if score >= 45 and (worsened or due):
                 top = risk["findings"][0] if risk["findings"] else {}
                 _emit(
-                    risk["severity"],
+                    sev,
                     f"Risk score {score}/100 — {top.get('title', 'multiple findings')}",
-                    {"score": score, "severity": risk["severity"]},
+                    {"score": score, "severity": sev},
                 )
+                last_severity, last_alert_ts = sev, now_ts
+            elif score < 45:
+                last_severity, last_alert_ts = "ok", 0.0
             last_score = score
 
             if max_cycles and cycles >= max_cycles:
