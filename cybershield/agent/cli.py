@@ -467,6 +467,16 @@ def main() -> None:
 
     _force_utf8_output()
     save_default_config()
+
+    # Run a single command from argv (scripting mode), e.g.
+    #   python -m cybershield.agent.cli dashboard 8787
+    if argv:
+        try:
+            handle(" ".join(argv))
+        except (EOFError, KeyboardInterrupt):
+            print()
+        return
+
     print(BANNER)
     print("Type 'help' for commands. Defensive/local-device use only.\n")
     while True:
