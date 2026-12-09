@@ -64,6 +64,14 @@ python -m unittest discover -s tests -v
 - `actions` — maps current risk findings to safe next commands.
 - Everything is logged locally (audit trail).
 
+## Local web dashboard
+```powershell
+python -m cybershield.agent.cli dashboard        # http://127.0.0.1:8787
+python -m cybershield.agent.cli dashboard 9000   # custom port
+```
+- Dark single-page UI: risk score, findings, recent alerts, protection status, connection counts.
+- Auto-refresh every 5s, fully offline (no CDN/external assets), **localhost-only** (127.0.0.1).
+
 ## Jarvis brain (100% local)
 - Detects local **Ollama** automatically (`brain` command shows models).
 - Unknown sentences are treated as questions: type `abhi risk kya hai?` directly.
@@ -92,4 +100,5 @@ python -m cybershield.agent.cli --uninstall  # remove auto-start
 - [x] Auto-start protection (install/uninstall)
 - [x] Local LLM (Ollama) command + explanation layer
 - [ ] Android agent (network protection)
+- [x] Local dashboard (live risk + alerts)
 - [ ] Central dashboard & multi-device management
