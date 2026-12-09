@@ -17,6 +17,7 @@ class Config:
     auto_block: bool = False  # always keep False by default for safety
     check_signatures: bool = True
     toast_alerts: bool = True
+    natural_commands: bool = True  # unknown input = ask Jarvis
 
     def __post_init__(self) -> None:
         if self.allowlist_ips is None:

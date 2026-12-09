@@ -39,6 +39,9 @@ python -m cybershield.agent.cli
 - `alerts [n]` — recent alerts (`reports/alerts.jsonl`)
 - `watch [seconds]` — real-time NEW connection monitor
 - `ask <question>` — Jarvis explanation (local Ollama or fallback)
+- `brain` — show Ollama brain status (models detected)
+- `explain` — explain the latest alert in simple words + safe next step
+- **Natural language** — any sentence works, e.g. `abhi risk kya hai?`, `kaise block karun?`
 - `block <ip>` / `unblock <ip>` — firewall block/unblock (admin, confirmation)
 - `install` / `uninstall` / `protect` — auto-start protection at login (hidden background service)
 - `report` — save JSON report to `reports/`
@@ -49,6 +52,12 @@ python -m cybershield.agent.cli
 ```powershell
 python -m unittest discover -s tests -v
 ```
+
+## Jarvis brain (100% local)
+- Detects local **Ollama** automatically (`brain` command shows models).
+- Unknown sentences are treated as questions: type `abhi risk kya hai?` directly.
+- `ask` / `explain` send device context (risk score, findings, alerts) to the local model —
+  no cloud, no data leaves the machine. If Ollama is missing, a rule-based fallback answers.
 
 ## Auto-start protection (install & forget)
 ```powershell
@@ -70,6 +79,6 @@ python -m cybershield.agent.cli --uninstall  # remove auto-start
 - [x] Real-time alerts & background agent
 - [x] Better detection rules / anomaly scoring
 - [x] Auto-start protection (install/uninstall)
-- [ ] Local LLM (Ollama) command + explanation layer
+- [x] Local LLM (Ollama) command + explanation layer
 - [ ] Android agent (network protection)
 - [ ] Central dashboard & multi-device management

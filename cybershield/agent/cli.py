@@ -67,14 +67,28 @@ def cmd_status() -> Dict[str, Any]:
     }
 
 
-def _context_snapshot() -> Dict[str, Any]:
-    return {
+def _context_snapshot(include_risk: bool = True) -> Dict[str, Any]:
+    ctx: Dict[str, Any] = {
         "status": cmd_status(),
         "listening_ports": get_listening_ports(limit=30),
         "connections": get_connections(limit=30),
         "top_network_processes": get_top_network_processes(limit=10),
         "local_scan": quick_local_scan(),
     }
+    if include_risk:
+        try:
+            from cybershield.agent.service import evaluate_snapshot, recent_alerts
+            ctx["risk"] = evaluate_snapshot(
+                {
+                    "listening": ctx["listening_ports"],
+                    "connections": ctx["connections"],
+                    "top_net": ctx["top_network_processes"],
+                }
+            )
+            ctx["recent_alerts"] = recent_alerts(5)
+        except Exception:
+            pass
+    return ctx
 
 
 def cmd_report() -> Path:
@@ -120,6 +134,9 @@ def handle(command: str) -> bool:
         print("  alerts [n]             - show last n alerts (default 10)")
         print("  watch [seconds]        - watch NEW connections in real time (Ctrl+C to stop)")
         print("  ask <question>         - ask Jarvis (uses local Ollama if available, else rules)")
+        print("  brain                  - show Jarvis/Ollama brain status")
+        print("  explain                - explain the latest alert in simple words")
+        print("  (any other sentence)   - natural language question, e.g. 'abhi risk kya hai?'")
         print("  block <ip>             - block outbound IP via Windows Firewall (asks confirmation)")
         print("  unblock <ip>           - remove CyberShield block rule")
         print("  report                 - save JSON report to reports/")
@@ -296,6 +313,38 @@ def handle(command: str) -> bool:
         print(f"  startup entry: {st['startup_entry']} (exists={st['entry_exists']})")
         print(f"  launcher:      exists={st['launcher_exists']}")
         print(f"  project root:  {st['project_root']}")
+        return True
+    if cmd == "brain":
+        from cybershield.agent.brain import ollama_status
+        st = ollama_status()
+        print("Ollama:", "✅ available" if st["available"] else "❌ not detected (rule-based fallback active)")
+        print(f"  url:    {st['url']}")
+        print(f"  model:  {st.get('model') or '-'}")
+        if st.get("models"):
+            print(f"  models: {', '.join(st['models'][:8])}")
+        if st.get("error"):
+            print(f"  error:  {st['error']}")
+        return True
+    if cmd == "explain":
+        from cybershield.agent.brain import explain_alert
+        from cybershield.agent.service import recent_alerts
+        alerts = recent_alerts(3)
+        if not alerts:
+            print("(no alerts yet — start `service` first)")
+            return True
+        a = alerts[-1]
+        print(f"🔔 Alert: [{a.get('level', '?')}] {a.get('message', '')}")
+        if a.get("suggest"):
+            print(f"   suggestion: {a['suggest']}")
+        print("\n🤖 Explaining locally...\n")
+        print(explain_alert(a, _context_snapshot()) + "\n")
+        return True
+
+    # Natural language: unknown input with spaces/'?' goes straight to Jarvis
+    if load_config().natural_commands and (" " in raw or raw.endswith("?")):
+        print("🤖 Jarvis...")
+        ctx = _context_snapshot()
+        print("\n" + ask_jarvis(raw, ctx) + "\n")
         return True
 
     print("❌ Unknown command. Type 'help'.")
