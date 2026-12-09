@@ -40,6 +40,7 @@ python -m cybershield.agent.cli
 - `watch [seconds]` — real-time NEW connection monitor
 - `ask <question>` — Jarvis explanation (local Ollama or fallback)
 - `block <ip>` / `unblock <ip>` — firewall block/unblock (admin, confirmation)
+- `install` / `uninstall` / `protect` — auto-start protection at login (hidden background service)
 - `report` — save JSON report to `reports/`
 - `config` — show/create config
 - `help` / `exit`
@@ -48,6 +49,16 @@ python -m cybershield.agent.cli
 ```powershell
 python -m unittest discover -s tests -v
 ```
+
+## Auto-start protection (install & forget)
+```powershell
+python -m cybershield.agent.cli --install    # start at every login (hidden)
+python -m cybershield.agent.cli --service    # run the monitor now, foreground
+python -m cybershield.agent.cli --uninstall  # remove auto-start
+```
+- Uses the user **Startup folder** (no admin needed) + hidden `run_service.cmd` launcher.
+- Service output: `reports/service.log`; alerts: `reports/alerts.jsonl`.
+- Or from inside the CLI: `install`, `uninstall`, `protect`.
 
 ## Notes
 - Firewall block/unblock needs an **Administrator** terminal.
@@ -58,6 +69,7 @@ python -m unittest discover -s tests -v
 ## Roadmap
 - [x] Real-time alerts & background agent
 - [x] Better detection rules / anomaly scoring
+- [x] Auto-start protection (install/uninstall)
 - [ ] Local LLM (Ollama) command + explanation layer
 - [ ] Android agent (network protection)
 - [ ] Central dashboard & multi-device management
