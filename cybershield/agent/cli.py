@@ -136,6 +136,10 @@ def handle(command: str) -> bool:
         print("  ask <question>         - ask Jarvis (uses local Ollama if available, else rules)")
         print("  brain                  - show Jarvis/Ollama brain status")
         print("  explain                - explain the latest alert in simple words")
+        print("  actions                - one-click action suggestions for current findings")
+        print("  stop <pid>             - stop a suspicious process (asks confirmation)")
+        print("  quarantine <path>      - move a file into local quarantine (restorable)")
+        print("  q-list / q-restore <id>- list / restore quarantined files")
         print("  (any other sentence)   - natural language question, e.g. 'abhi risk kya hai?'")
         print("  block <ip>             - block outbound IP via Windows Firewall (asks confirmation)")
         print("  unblock <ip>           - remove CyberShield block rule")
@@ -339,6 +343,70 @@ def handle(command: str) -> bool:
         print("\n🤖 Explaining locally...\n")
         print(explain_alert(a, _context_snapshot()) + "\n")
         return True
+    if cmd in {"stop", "quarantine", "q-list", "q-restore", "actions"}:
+        from cybershield.defense import quarantine as q
+        if cmd == "stop":
+            if not args:
+                print("Usage: stop <pid>")
+                return True
+            name = "-"
+            try:
+                import psutil as _ps
+                name = _ps.Process(int(args[0])).name()
+            except Exception:
+                pass
+            confirm = input(f"Stop process {name} (pid {args[0]})? (yes/no): ").strip().lower()
+            if confirm not in {"y", "yes"}:
+                print("Cancelled.")
+                return True
+            res = q.stop_process(int(args[0]))
+            print(("✅ " if res.get("ok") else "❌ ") + str(res.get("message") or res.get("error")))
+            return True
+        if cmd == "quarantine":
+            if not args:
+                print("Usage: quarantine <full-path-to-file>")
+                return True
+            path = " ".join(args)
+            confirm = input(f"Quarantine this file? {path} (yes/no): ").strip().lower()
+            if confirm not in {"y", "yes"}:
+                print("Cancelled.")
+                return True
+            res = q.quarantine_file(path, reason="manual")
+            print(("✅ " if res.get("ok") else "❌ ") + str(res.get("message") or res.get("error")))
+            if res.get("id"):
+                print(f"   id: {res['id']}  (restore with: q-restore {res['id']})")
+            return True
+        if cmd == "q-list":
+            items = q.list_quarantine()
+            if not items:
+                print("(quarantine is empty)")
+                return True
+            rows = [
+                {"id": i.get("id", "?")[:40], "time": str(i.get("time", ""))[:19],
+                 "file": Path(str(i.get("original_path", "?"))).name, "size": i.get("size", 0)}
+                for i in items[-20:]
+            ]
+            _print_table(rows, ["id", "time", "file", "size"], max_rows=20)
+            return True
+        if cmd == "q-restore":
+            if not args:
+                print("Usage: q-restore <id>   (see q-list)")
+                return True
+            res = q.restore(args[0])
+            print(("✅ " if res.get("ok") else "❌ ") + str(res.get("message") or res.get("error")))
+            return True
+        if cmd == "actions":
+            from cybershield.agent.service import evaluate_snapshot, take_snapshot
+            report = evaluate_snapshot(take_snapshot())
+            sugg = q.suggestions_from_findings(report.get("findings", []))
+            if not sugg:
+                print("✅ No findings — no actions needed.")
+                return True
+            print(f"One-click actions for {len(sugg)} finding(s):\n")
+            for i, s in enumerate(sugg, 1):
+                print(f"  {i}. {s['finding']}")
+                print(f"     → {s['command']}   ({s['hint']})")
+            return True
 
     # Natural language: unknown input with spaces/'?' goes straight to Jarvis
     if load_config().natural_commands and (" " in raw or raw.endswith("?")):
