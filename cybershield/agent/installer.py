@@ -1,15 +1,21 @@
 """Install/uninstall auto-start protection (runs the monitor at user logon).
 
-Uses the current user's Startup folder (no admin required) with a hidden-window
-launcher, so the agent starts silently at login. `uninstall` removes it cleanly.
+Two options:
+  * Startup folder (default, no admin required) — hidden VBS launcher.
+  * Scheduled Task (`install(task=True)`, needs rights for logon triggers) —
+    falls back to the Startup folder if schtasks refuses.
+
+`uninstall` removes both cleanly.
 """
 from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import sys
+import time
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Tuple
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 STARTUP_DIR = (
@@ -18,6 +24,7 @@ STARTUP_DIR = (
 )
 STARTUP_LINK = STARTUP_DIR / "CyberShieldAI.vbs"
 LAUNCHER_CMD = PROJECT_ROOT / "run_service.cmd"
+TASK_NAME = "CyberShieldAI"
 VBS_TEMPLATE = (
     'Set sh = CreateObject("WScript.Shell")\n'
     'sh.Run """{cmd}""", 0, False\n'
@@ -27,6 +34,9 @@ CMD_TEMPLATE = (
     "cd /d \"{root}\"\r\n"
     "\"{python}\" -u -m cybershield.agent.cli --service >> \"{log}\" 2>&1\r\n"
 )
+
+_TASK_CACHE: Tuple[bool, float] = (False, 0.0)
+_TASK_CACHE_TTL = 60.0
 
 
 def _python() -> Path:
@@ -48,7 +58,28 @@ def build_vbs_script() -> str:
     return VBS_TEMPLATE.format(cmd=LAUNCHER_CMD)
 
 
-def install() -> Dict[str, object]:
+def _run_schtasks(args: list) -> Tuple[int, str]:
+    """Run schtasks.exe with args -> (returncode, combined output). Never raises."""
+    exe = shutil.which("schtasks") or "schtasks.exe"
+    try:
+        r = subprocess.run([exe, *args], capture_output=True, text=True, timeout=20)
+        return int(r.returncode), ((r.stdout or "") + (r.stderr or "")).strip()
+    except Exception as e:  # pragma: no cover
+        return 1, str(e)
+
+
+def task_installed(refresh: bool = False) -> bool:
+    """Is the Scheduled Task registered? (cached 60s — dashboard polls often)."""
+    global _TASK_CACHE
+    now = time.time()
+    if not refresh and now - _TASK_CACHE[1] < _TASK_CACHE_TTL:
+        return _TASK_CACHE[0]
+    rc, _ = _run_schtasks(["/Query", "/TN", TASK_NAME])
+    _TASK_CACHE = (rc == 0, now)
+    return _TASK_CACHE[0]
+
+
+def install(task: bool = False) -> Dict[str, object]:
     if not (PROJECT_ROOT / "cybershield").is_dir():
         return {"ok": False, "error": f"Not a CyberShield project folder: {PROJECT_ROOT}"}
     try:
@@ -57,13 +88,33 @@ def install() -> Dict[str, object]:
         STARTUP_LINK.write_text(build_vbs_script(), encoding="utf-8")
     except Exception as e:
         return {"ok": False, "error": str(e)}
-    return {
+
+    result: Dict[str, object] = {
         "ok": True,
         "startup_entry": str(STARTUP_LINK),
         "launcher": str(LAUNCHER_CMD),
-        "message": "Auto-start installed. It will run hidden at every login.",
-        "note": "Stop it with `uninstall` (or delete the Startup entry).",
+        "message": "Auto-start installed (Startup folder, hidden).",
+        "note": "Stop it with `uninstall`.",
     }
+
+    if task:
+        rc, out = _run_schtasks(
+            ["/Create", "/TN", TASK_NAME, "/TR", f'"{LAUNCHER_CMD}"',
+             "/SC", "ONLOGON", "/F"]
+        )
+        if rc == 0:
+            result["task"] = "registered"
+            result["task_name"] = TASK_NAME
+            result["message"] = "Auto-start installed (Scheduled Task + Startup folder)."
+        else:
+            # logon triggers often need elevation -> Startup folder still protects us
+            result["task"] = "fallback"
+            result["task_error"] = out[:300]
+            result["note"] = (
+                "Scheduled Task register nahi hua (rights chahiye). "
+                "Startup folder wala auto-start active hai — wahi kaam karega."
+            )
+    return result
 
 
 def uninstall() -> Dict[str, object]:
@@ -75,6 +126,9 @@ def uninstall() -> Dict[str, object]:
                 removed.append(str(path))
         except Exception as e:
             return {"ok": False, "error": f"Could not remove {path}: {e}"}
+    rc, _ = _run_schtasks(["/Delete", "/TN", TASK_NAME, "/F"])
+    if rc == 0:
+        removed.append(f"scheduled-task:{TASK_NAME}")
     return {
         "ok": True,
         "removed": removed,
@@ -93,5 +147,7 @@ def status() -> Dict[str, object]:
         "startup_entry": str(STARTUP_LINK),
         "entry_exists": STARTUP_LINK.exists(),
         "launcher_exists": LAUNCHER_CMD.exists(),
+        "task_installed": task_installed(),
+        "task_name": TASK_NAME,
         "project_root": str(PROJECT_ROOT),
     }

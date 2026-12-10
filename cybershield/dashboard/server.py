@@ -9,11 +9,12 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict
-from urllib.parse import urlparse
+from typing import Any, Dict, Optional, Tuple
+from urllib.parse import parse_qs, urlparse
 
 from cybershield.agent import installer, service
 from cybershield.console import force_utf8_output
+from cybershield.dashboard import devices
 from cybershield.monitor.network_monitor import get_connections, get_listening_ports
 
 INDEX_HTML = """<!DOCTYPE html>
@@ -90,6 +91,42 @@ INDEX_HTML = """<!DOCTYPE html>
     padding: 4px 9px; font-size: 12px; color: var(--text);
   }
   .empty { color: var(--muted); font-size: 14px; padding: 6px 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th {
+    text-align: left; color: var(--muted); font-size: 11px; font-weight: 600;
+    text-transform: uppercase; letter-spacing: 0.08em;
+    padding: 6px 8px; border-bottom: 1px solid var(--border);
+  }
+  td {
+    padding: 9px 8px; border-top: 1px solid var(--border);
+    vertical-align: top;
+  }
+  .dot {
+    display: inline-block; width: 9px; height: 9px; border-radius: 50%;
+    margin-right: 6px; vertical-align: middle; background: #6e7681;
+  }
+  .dot.on {
+    background: var(--ok); box-shadow: 0 0 6px rgba(46, 204, 113, 0.8);
+  }
+  .add-form {
+    display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px;
+    align-items: center;
+  }
+  .add-form input, .add-form select {
+    background: #0d1117; border: 1px solid var(--border); color: var(--text);
+    border-radius: 6px; padding: 7px 10px; font-size: 13px;
+  }
+  .add-form input:focus, .add-form select:focus {
+    outline: none; border-color: var(--low);
+  }
+  .add-form button {
+    background: #238636; border: 1px solid #2ea043; color: #fff;
+    border-radius: 6px; padding: 7px 14px; font-size: 13px; font-weight: 600;
+    cursor: pointer;
+  }
+  .add-form button:hover { background: #2ea043; }
+  #add-msg { font-size: 12px; }
+  #dev-summary { color: var(--text); font-weight: 400; text-transform: none; }
 </style>
 </head>
 <body>
@@ -133,6 +170,32 @@ INDEX_HTML = """<!DOCTYPE html>
   <div class="card wide">
     <h2>Recent alerts</h2>
     <ul id="alerts"><li class="empty">loading&hellip;</li></ul>
+  </div>
+
+  <div class="card wide">
+    <h2>Devices <span id="dev-summary">loading&hellip;</span></h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Device</th><th>Type</th><th>Last seen</th><th>Status</th>
+        </tr>
+      </thead>
+      <tbody id="devices-body">
+        <tr><td colspan="4" class="empty">loading&hellip;</td></tr>
+      </tbody>
+    </table>
+    <form class="add-form" id="add-device-form">
+      <input id="dev-name" type="text" placeholder="device name" maxlength="80" required>
+      <select id="dev-type">
+        <option value="pc">pc</option>
+        <option value="android">android</option>
+        <option value="other">other</option>
+      </select>
+      <input id="dev-note" type="text" placeholder="note (optional)" maxlength="200">
+      <input id="dev-token" type="password" placeholder="local token (data/devices.token)">
+      <button type="submit">Add device</button>
+      <span id="add-msg" class="muted"></span>
+    </form>
   </div>
 </div>
 
@@ -234,13 +297,94 @@ function render(d) {
   setText("updated", "updated " + String(d.generated_at || "").replace("T", " ").slice(0, 19));
 }
 
+function fmtAge(sec) {
+  if (sec == null) return "never";
+  if (sec < 60) return sec + "s ago";
+  if (sec < 3600) return Math.floor(sec / 60) + "m ago";
+  if (sec < 86400) return Math.floor(sec / 3600) + "h ago";
+  return Math.floor(sec / 86400) + "d ago";
+}
+
+function statusChips(status) {
+  var keys = status && typeof status === "object" ? Object.keys(status) : [];
+  if (!keys.length) return '<span class="muted">no report yet</span>';
+  return keys.slice(0, 5).map(function (k) {
+    var v = status[k];
+    if (v !== null && typeof v === "object") v = JSON.stringify(v);
+    return '<span class="chip">' + esc(k) + ": " + esc(String(v).slice(0, 60)) + "</span>";
+  }).join("") + (keys.length > 5
+    ? '<span class="chip">+' + (keys.length - 5) + " more</span>" : "");
+}
+
+function renderDevices(d) {
+  var list = Array.isArray(d.devices) ? d.devices : [];
+  var sum = d.summary || {};
+  setText("dev-summary",
+    (sum.online || 0) + " online / " + (sum.total || 0) + " total");
+  var body = document.getElementById("devices-body");
+  if (!list.length) {
+    body.innerHTML =
+      '<tr><td colspan="4" class="empty">No devices registered yet.</td></tr>';
+    return;
+  }
+  body.innerHTML = list.map(function (dev) {
+    var on = dev.online === true;
+    var when = dev.last_seen
+      ? String(dev.last_seen).replace("T", " ").slice(0, 19) : "-";
+    var age = fmtAge(dev.last_seen_age_seconds);
+    return "<tr>" +
+      '<td><b>' + esc(dev.name || "?") + "</b>" +
+      (dev.note ? '<div class="detail">' + esc(dev.note) + "</div>" : "") + "</td>" +
+      '<td><span class="tag">' + esc(dev.type || "other") + "</span></td>" +
+      '<td class="muted">' + esc(when) +
+      (age === "never" ? "" : ' <span class="detail">(' + esc(age) + ")</span>") +
+      "</td>" +
+      '<td><span class="dot ' + (on ? "on" : "off") + '"></span>' +
+      (on ? "online" : "offline") +
+      '<div class="chips" style="margin-top:6px">' +
+      statusChips(dev.status) + "</div></td>" +
+      "</tr>";
+  }).join("");
+}
+
 function refresh() {
   fetch("/api/status").then(function (r) { return r.json(); })
     .then(render)
     .catch(function (e) { setText("updated", "update failed: " + e); });
+  fetch("/api/devices").then(function (r) { return r.json(); })
+    .then(renderDevices)
+    .catch(function () { setText("dev-summary", "devices unavailable"); });
 }
 refresh();
 setInterval(refresh, 5000);
+
+document.getElementById("add-device-form").addEventListener("submit", function (ev) {
+  ev.preventDefault();
+  var msg = document.getElementById("add-msg");
+  msg.textContent = "adding\u2026";
+  fetch("/api/devices", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({
+      name: document.getElementById("dev-name").value,
+      type: document.getElementById("dev-type").value,
+      note: document.getElementById("dev-note").value,
+      token: document.getElementById("dev-token").value
+    })
+  }).then(function (r) {
+    return r.json().then(function (j) { return {code: r.status, body: j}; });
+  }).then(function (res) {
+    if (res.body && res.body.ok) {
+      msg.textContent = "added \u2713";
+      document.getElementById("dev-name").value = "";
+      document.getElementById("dev-note").value = "";
+      refresh();
+    } else {
+      msg.textContent = "failed: " +
+        ((res.body && res.body.error) || ("HTTP " + res.code));
+    }
+  }).catch(function (e) { msg.textContent = "error: " + e; });
+});
 </script>
 </body>
 </html>
@@ -287,8 +431,96 @@ def build_payload() -> Dict[str, Any]:
     return payload
 
 
+def _json_body(raw_body: bytes) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Decode a JSON object body; returns (body, error)."""
+    if not raw_body:
+        return None, "JSON body required"
+    try:
+        body = json.loads(raw_body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None, "invalid JSON body"
+    if not isinstance(body, dict):
+        return None, "JSON object body required"
+    return body, None
+
+
+def route_api(
+    method: str, target: str, raw_body: bytes = b""
+) -> Optional[Tuple[int, Dict[str, Any]]]:
+    """Socket-free JSON API routing (shared by the handler and unit tests).
+
+    Returns ``(status_code, payload)`` for known API routes, or ``None`` when
+    the path/method is not one of ours (caller falls back to HTML/404).
+    Never raises.
+    """
+    try:
+        parsed = urlparse(target)
+        path = parsed.path
+        token_query = parse_qs(parsed.query).get("token", [""])[0]
+
+        if path == "/api/devices":
+            if method == "GET":
+                return 200, {
+                    "devices": devices.device_health(),
+                    "summary": devices.summary(),
+                }
+            if method == "POST":
+                body, error = _json_body(raw_body)
+                if error:
+                    return 400, {"ok": False, "error": error}
+                if not devices.check_token(body.get("token")):
+                    return 401, {"ok": False, "error": "missing or invalid token"}
+                name = body.get("name")
+                if not isinstance(name, str) or not name.strip():
+                    return 400, {"ok": False, "error": "name is required"}
+                result = devices.add_device(
+                    name,
+                    type=body.get("type", "pc"),
+                    note=body.get("note", ""),
+                )
+                if not result.get("ok"):
+                    return 400, {"ok": False, "error": result.get("error", "add failed")}
+                return 200, {"ok": True, "device": result["device"]}
+            return None
+
+        if path == "/api/ingest" and method == "POST":
+            body, error = _json_body(raw_body)
+            if error:
+                return 400, {"ok": False, "error": error}
+            if not devices.check_token(body.get("token")):
+                return 401, {"ok": False, "error": "missing or invalid token"}
+            device_id = body.get("device_id")
+            status = body.get("status")
+            if not isinstance(device_id, str) or not device_id.strip():
+                return 400, {"ok": False, "error": "device_id is required"}
+            if not isinstance(status, dict):
+                return 400, {"ok": False, "error": "status must be a JSON object"}
+            result = devices.record_status(device_id, status)
+            if not result.get("ok"):
+                return 400, {"ok": False, "error": result.get("error", "ingest failed")}
+            return 200, {"ok": True}
+
+        prefix = "/api/devices/"
+        if method == "DELETE" and path.startswith(prefix):
+            device_id = path[len(prefix):]
+            if not device_id or "/" in device_id:
+                return None
+            if not devices.check_token(token_query):
+                return 401, {"ok": False, "error": "missing or invalid token"}
+            result = devices.remove_device(device_id)
+            if not result.get("ok"):
+                if result.get("not_found"):
+                    return 404, {"ok": False, "error": result.get("error", "not found")}
+                return 400, {"ok": False, "error": result.get("error", "remove failed")}
+            return 200, {"ok": True}
+
+        return None
+    except Exception as exc:  # noqa: BLE001 - route logic must never crash the server
+        return 500, {"ok": False, "error": str(exc)}
+
+
 class _DashboardHandler(BaseHTTPRequestHandler):
-    """Serves the embedded page at / and JSON at /api/status; everything else 404."""
+    """Serves the embedded page at / and JSON at /api/*; everything else 404."""
 
     def do_GET(self) -> None:  # noqa: N802 - required by BaseHTTPRequestHandler
         path = urlparse(self.path).path
@@ -302,7 +534,30 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 self._send(500, "application/json; charset=utf-8",
                            json.dumps({"error": str(exc)}).encode("utf-8"))
         else:
+            self._dispatch("GET")
+
+    def do_POST(self) -> None:  # noqa: N802
+        self._dispatch("POST")
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        self._dispatch("DELETE")
+
+    def _dispatch(self, method: str) -> None:
+        raw_body = b""
+        if method == "POST":
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except (TypeError, ValueError):
+                length = 0
+            if 0 < length <= 1_000_000:
+                raw_body = self.rfile.read(length)
+        result = route_api(method, self.path, raw_body)
+        if result is None:
             self._send(404, "text/plain; charset=utf-8", b"404 Not Found")
+            return
+        code, payload = result
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send(code, "application/json; charset=utf-8", body)
 
     def _send(self, code: int, content_type: str, body: bytes) -> None:
         self.send_response(code)

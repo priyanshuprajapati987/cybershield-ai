@@ -28,3 +28,8 @@ reports/.sigcache.json
 run_service.cmd
 
 quarantine/
+
+# Local runtime data (blocklist, device registry, tokens)
+data/blocklist.txt
+data/devices.json
+data/devices.token

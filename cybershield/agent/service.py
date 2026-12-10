@@ -97,6 +97,13 @@ def _emit(level: str, message: str, extra: Optional[Dict[str, Any]] = None) -> D
     if extra:
         alert.update(extra)
     record_alert(alert)
+    # Tray "Pause alerts" → log stays complete, but no console/toast noise.
+    try:
+        from cybershield.agent.tray import is_paused
+        if is_paused():
+            return alert
+    except Exception:
+        pass
     icon = {"critical": "🔴", "high": "🟠", "medium": "🟡", "low": "🔵", "info": "ℹ️"}.get(level, "•")
     print(f"{icon} [{level.upper()}] {message}")
     if level in {"high", "critical"} and load_config().toast_alerts:

@@ -6,7 +6,7 @@ import socket
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 from cybershield.console import force_utf8_output
 from cybershield.agent.brain import ask_jarvis
@@ -109,11 +109,28 @@ def cmd_report() -> Path:
     return path
 
 
-def handle(command: str) -> bool:
+def handle(command: str, parts: Optional[List[str]] = None) -> bool:
+    """Run one CLI command. ``parts`` = pre-split argv (keeps quoted words
+    like ``"My PC"`` intact); interactive mode splits ``command`` itself."""
     raw = command.strip()
     if not raw:
         return True
-    parts = raw.split()
+    if parts:
+        parts = list(parts)
+    else:
+        import shlex
+        try:
+            # quotes preserve multi-word names: devices add "My PC" pc
+            # (posix=False keeps Windows backslashes intact)
+            parts = shlex.split(raw, posix=False)
+            parts = [
+                w[1:-1] if len(w) >= 2 and w[0] == w[-1] and w[0] in "\"'" else w
+                for w in parts
+            ]
+        except ValueError:
+            parts = raw.split()  # unbalanced quote -> best effort
+    if not parts:
+        return True
     cmd = parts[0].lower()
     args = parts[1:]
 
@@ -141,12 +158,15 @@ def handle(command: str) -> bool:
         print("  quarantine <path>      - move a file into local quarantine (restorable)")
         print("  q-list / q-restore <id>- list / restore quarantined files")
         print("  dashboard [port]       - local web dashboard (default http://127.0.0.1:8787)")
+        print("  blocklist [update|check <host>] - local threat blocklist (update = user-initiated)")
+        print("  devices [add|remove|token]      - multi-device registry (Android ready)")
+        print("  tray [port]            - system-tray icon (needs: pip install pystray Pillow)")
         print("  (any other sentence)   - natural language question, e.g. 'abhi risk kya hai?'")
         print("  block <ip>             - block outbound IP via Windows Firewall (asks confirmation)")
         print("  unblock <ip>           - remove CyberShield block rule")
         print("  report                 - save JSON report to reports/")
         print("  config                 - create/show config.json")
-        print("  install                - auto-start protection at login (hidden)")
+        print("  install [task]         - auto-start protection at login (hidden; task = Scheduled Task too)")
         print("  uninstall              - remove auto-start protection")
         print("  protect                - show protection/auto-start status")
         print("  help                   - show this help")
@@ -303,11 +323,17 @@ def handle(command: str) -> bool:
         return True
     if cmd in {"install", "uninstall"}:
         from cybershield.agent import installer
-        res = installer.install() if cmd == "install" else installer.uninstall()
+        if cmd == "install":
+            use_task = bool(args) and args[0].lower() in {"task", "--task", "scheduled"}
+            res = installer.install(task=use_task)
+        else:
+            res = installer.uninstall()
         print(("✅ " if res.get("ok") else "❌ ") + str(res.get("message") or res.get("error")))
-        for key in ("startup_entry", "launcher", "removed"):
+        for key in ("startup_entry", "launcher", "task", "removed"):
             if res.get(key):
                 print(f"   {key}: {res[key]}")
+        if res.get("task_error"):
+            print(f"   task_error: {res['task_error']}")
         if res.get("note"):
             print(f"   note: {res['note']}")
         return True
@@ -317,6 +343,7 @@ def handle(command: str) -> bool:
         print(f"auto-start installed: {st['installed']}")
         print(f"  startup entry: {st['startup_entry']} (exists={st['entry_exists']})")
         print(f"  launcher:      exists={st['launcher_exists']}")
+        print(f"  scheduled task: {st['task_name']} (installed={st['task_installed']})")
         print(f"  project root:  {st['project_root']}")
         return True
     if cmd == "brain":
@@ -419,6 +446,109 @@ def handle(command: str) -> bool:
         from cybershield.dashboard import run_dashboard
         run_dashboard(port=port)
         return True
+    if cmd == "blocklist":
+        from cybershield.threats import blocklist as bl
+        sub = (args[0].lower() if args else "status")
+        if sub == "update":
+            print("⬇️  Updating blocklist from public threat feeds (user-initiated)...")
+            res = bl.update_blocklist()
+            if res.get("ok"):
+                print(f"✅ Updated: {res.get('added', 0)} new, {res.get('total', 0)} total entries.")
+            else:
+                print(f"⚠️  Update incomplete: {res.get('error') or 'no source reachable'}")
+            for s in res.get("sources_ok", []):
+                print(f"   ✅ {s}")
+            for f in res.get("sources_failed", []):
+                print(f"   ❌ {f.get('name')}: {f.get('error', '?')}")
+            if not res.get("ok") and not res.get("sources_ok"):
+                print("   (network chahiye — offline machine pe local cache hi kaam karega)")
+            return True
+        if sub == "check" and len(args) >= 2:
+            target = args[1]
+            res = bl.check_host(target)
+            if res.get("blocked"):
+                print(f"🔴 BLOCKED: {target} matches blocklist entry '{res.get('entry')}' (source: {res.get('source')})")
+            else:
+                print(f"✅ Clean: {target} is not in the local blocklist.")
+            return True
+        # default: status
+        st = bl.status()
+        print(f"blocklist entries: {st['entries']}")
+        print(f"  path:         {st['path']}")
+        print(f"  last updated: {st['last_updated'] or 'never'}")
+        print("  sources:")
+        for s in st["sources"]:
+            mark = "✅" if s.get("enabled", True) else "⚪"
+            print(f"    {mark} {s.get('name')} ({s.get('type')})")
+        print("\nRefresh: `blocklist update`  |  Test: `blocklist check <ip|host>`")
+        return True
+    if cmd == "devices":
+        from cybershield.dashboard import devices as dev
+        sub = (args[0].lower() if args else "list")
+        if sub == "add":
+            if len(args) < 2:
+                print("Usage: devices add <name> [pc|android|other] [note]")
+                return True
+            rest = args[1:]
+            # name = words before an optional type token; note = words after it
+            # (type token only at index >= 1, so a device literally named "pc" works)
+            dev_type, type_idx = "pc", None
+            for i in range(1, len(rest)):
+                if rest[i].lower() in dev.DEVICE_TYPES:
+                    dev_type, type_idx = rest[i].lower(), i
+                    break
+            if type_idx is None:
+                name, note = " ".join(rest), ""
+            else:
+                name = " ".join(rest[:type_idx]).strip()
+                note = " ".join(rest[type_idx + 1:]).strip()
+            if not name:
+                print("Usage: devices add <name> [pc|android|other] [note]")
+                return True
+            res = dev.add_device(name, type=dev_type, note=note)
+            if res.get("ok"):
+                d = res["device"]
+                print(f"✅ Added device {d['name']} (id={d['id']}, type={d['type']})")
+            else:
+                print(f"❌ {res.get('error')}")
+            return True
+        if sub == "remove" and len(args) >= 2:
+            res = dev.remove_device(args[1])
+            print(("✅ " if res.get("ok") else "❌ ") + str(res.get("message") or res.get("error")))
+            return True
+        if sub == "token":
+            tok = dev.get_token()
+            print(f"🔑 Device API token (data/devices.token): {tok}")
+            print("   POST /api/ingest  {token, device_id, status}  — Android client yahi use karega.")
+            return True
+        # default: list
+        health = dev.device_health()
+        sm = dev.summary()
+        if not health:
+            print("No devices registered yet. Add one: `devices add \"My PC\"`")
+            return True
+        print(f"Devices: {sm['total']} total — {sm['online']} online, {sm['offline']} offline\n")
+        for d in health:
+            mark = "🟢" if d.get("online") else "⚪"
+            risk = (d.get("status") or {}).get("risk", "-")
+            print(f"  {mark} {d.get('name')} [{d.get('type')}] id={d.get('id')} risk={risk} last_seen={d.get('last_seen') or 'never'}")
+        print("\nCommands: devices add <name> | devices remove <id> | devices token")
+        return True
+    if cmd == "tray":
+        from cybershield.agent.tray import run_tray, tray_available
+        if not tray_available():
+            print("⚠️  Tray icon ke liye pystray + Pillow chahiye: pip install pystray Pillow")
+            return True
+        port = 8787
+        for a in args:
+            try:
+                port = int(a)
+                break
+            except ValueError:
+                continue
+        print(f"🔘 Tray icon on (dashboard port {port}). Right-click for menu. Ctrl+C to stop.")
+        run_tray(port=port)
+        return True
 
     # Natural language: unknown input with spaces/'?' goes straight to Jarvis
     if load_config().natural_commands and (" " in raw or raw.endswith("?")):
@@ -472,7 +602,7 @@ def main() -> None:
     #   python -m cybershield.agent.cli dashboard 8787
     if argv:
         try:
-            handle(" ".join(argv))
+            handle(" ".join(argv), parts=argv)
         except (EOFError, KeyboardInterrupt):
             print()
         return

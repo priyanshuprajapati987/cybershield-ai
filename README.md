@@ -43,13 +43,16 @@ python -m cybershield.agent.cli
 - `explain` — explain the latest alert in simple words + safe next step
 - **Natural language** — any sentence works, e.g. `abhi risk kya hai?`, `kaise block karun?`
 - `block <ip>` / `unblock <ip>` — firewall block/unblock (admin, confirmation)
-- `install` / `uninstall` / `protect` — auto-start protection at login (hidden background service)
+- `install [task]` / `uninstall` / `protect` — auto-start protection at login (hidden; `task` = also register a Scheduled Task)
 - `actions` — one-click action suggestions for current findings
 - `stop <pid>` — stop a suspicious process (asks confirmation)
 - `quarantine <path>` — move a file to local quarantine (`.quarantined`, restorable)
 - `q-list` / `q-restore <id>` — list / restore quarantined files
 - `report` — save JSON report to `reports/`
 - `config` — show/create config
+- `blocklist [update|check <host>]` — local threat blocklist (feeds: urlhaus, feodotracker, stevenblack)
+- `devices [add|remove|token|list]` — multi-device registry (Android-ready, local API)
+- `tray [port]` — system-tray icon (optional: `pip install pystray Pillow`)
 - `help` / `exit`
 
 ## Run tests
@@ -72,6 +75,36 @@ python -m cybershield.agent.cli dashboard 9000   # custom port
 - Dark single-page UI: risk score, findings, recent alerts, protection status, connection counts.
 - Auto-refresh every 5s, fully offline (no CDN/external assets), **localhost-only** (127.0.0.1).
 
+## Threat blocklist (local, user-initiated)
+```powershell
+python -m cybershield.agent.cli blocklist update           # refresh from public feeds
+python -m cybershield.agent.cli blocklist check evil.example
+python -m cybershield.agent.cli blocklist status
+```
+- Feeds: **urlhaus** (malware hosts), **feodotracker** (C2 IPs), **stevenblack** (ads/malware hosts).
+- Cached in `data/blocklist.txt` (gitignored). Works offline once cached.
+- `update` only runs when **you** ask — never auto-fetches. Findings feed into `risk` scoring
+  ("Blocked-host connection" +20 points) for connections on your own device.
+
+## Multi-device registry (Android-ready)
+```powershell
+python -m cybershield.agent.cli devices add "My PC" pc
+python -m cybershield.agent.cli devices add "Pixel Phone" android
+python -m cybershield.agent.cli devices          # list (online/offline/risk)
+python -m cybershield.agent.cli devices token    # shared local API token
+```
+- Registry: `data/devices.json` + token in `data/devices.token` (both gitignored, local-only).
+- Dashboard API: `GET/POST /api/devices`, `POST /api/ingest` (token-auth), `DELETE /api/devices/<id>`.
+- A device is **online** if it reported within 90s. The future Android agent will POST its
+  status here — no cloud needed, the PC dashboard is the hub.
+
+## System tray (optional)
+```powershell
+pip install pystray Pillow
+python -m cybershield.agent.cli tray    # Open dashboard / scan now / pause alerts / quit
+```
+- Tray "Pause alerts" silences console+toast noise (alerts still logged to `alerts.jsonl`).
+
 ## Jarvis brain (100% local)
 - Detects local **Ollama** automatically (`brain` command shows models).
 - Unknown sentences are treated as questions: type `abhi risk kya hai?` directly.
@@ -85,6 +118,8 @@ python -m cybershield.agent.cli --service    # run the monitor now, foreground
 python -m cybershield.agent.cli --uninstall  # remove auto-start
 ```
 - Uses the user **Startup folder** (no admin needed) + hidden `run_service.cmd` launcher.
+- Optional: `install task` also registers a **Scheduled Task** (`ONLOGON`); if rights are missing
+  it falls back gracefully to the Startup folder (still protected).
 - Service output: `reports/service.log`; alerts: `reports/alerts.jsonl`.
 - Or from inside the CLI: `install`, `uninstall`, `protect`.
 
@@ -97,8 +132,11 @@ python -m cybershield.agent.cli --uninstall  # remove auto-start
 ## Roadmap
 - [x] Real-time alerts & background agent
 - [x] Better detection rules / anomaly scoring
-- [x] Auto-start protection (install/uninstall)
+- [x] Auto-start protection (install/uninstall, Startup folder + Scheduled Task)
 - [x] Local LLM (Ollama) command + explanation layer
+- [x] Threat blocklist (urlhaus / feodotracker / stevenblack, local cache)
+- [x] Multi-device registry + local ingest API (Android-ready)
+- [x] System tray icon (optional pystray)
 - [ ] Android agent (network protection)
 - [x] Local dashboard (live risk + alerts)
-- [ ] Central dashboard & multi-device management
+- [x] Central dashboard & multi-device management (device list + online/offline)
