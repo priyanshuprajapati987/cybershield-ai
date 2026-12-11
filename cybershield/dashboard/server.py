@@ -158,6 +158,11 @@ INDEX_HTML = """<!DOCTYPE html>
   </div>
 
   <div class="card">
+    <h2>Daily risk</h2>
+    <ul id="daily-list"><li class="empty">no data yet</li></ul>
+  </div>
+
+  <div class="card">
     <h2>Device activity</h2>
     <div class="stats">
       <div class="stat"><b id="conns">&mdash;</b><span>connections</span></div>
@@ -238,6 +243,22 @@ function renderTrend(d) {
     '<circle cx="' + lx.toFixed(1) + '" cy="' + ly.toFixed(1) + '" r="3" fill="#3498db"/>';
   setText("trend-note", n + (n === 1 ? " reading" : " readings") +
     " \u00b7 latest " + (Number(pts[n - 1].score) || 0) + "/100");
+}
+
+function renderDaily(d) {
+  var el = document.getElementById("daily-list");
+  var days = (d.daily && d.daily.days) || [];
+  if (!days.length) { el.innerHTML = '<li class="empty">no data yet</li>'; return; }
+  el.innerHTML = days.map(function (x) {
+    var avg = Math.max(0, Math.min(100, Number(x.avg) || 0));
+    var c = avg >= 45 ? "#e74c3c" : avg >= 25 ? "#f39c12" : "#2ecc71";
+    return '<li style="padding:5px 0">' +
+      '<div style="display:flex;justify-content:space-between;font-size:12px">' +
+      "<b>" + esc(x.date) + '</b><span class="muted">' + esc(x.min) + "&ndash;" +
+      esc(x.max) + " avg " + esc(x.avg) + "</span></div>" +
+      '<div class="bar" style="margin-top:4px"><div style="width:' + avg +
+      "%;background:" + c + '"></div></div></li>';
+  }).join("");
 }
 
 function render(d) {
@@ -322,6 +343,7 @@ function render(d) {
   }
 
   renderTrend(d);
+  renderDaily(d);
   setText("updated", "updated " + String(d.generated_at || "").replace("T", " ").slice(0, 19));
 }
 
@@ -463,6 +485,13 @@ def build_payload() -> Dict[str, Any]:
         payload["history"] = history.trend(hist_readings, buckets=48)
     except Exception as exc:
         payload["history"] = {"ok": False, "points": [], "error": str(exc)}
+    try:
+        daily = history.daily_summary()
+        if not isinstance(daily, dict) or not isinstance(daily.get("days"), list):
+            daily = {"ok": False, "days": []}
+    except Exception:
+        daily = {"ok": False, "days": []}
+    payload["daily"] = daily
     return payload
 
 
@@ -533,6 +562,33 @@ def route_api(
             readings = result.get("readings") or []
             return 200, {"ok": True, "readings": readings,
                          "trend": history.trend(readings)}
+
+        if path == "/api/alerts" and method == "GET":
+            if not devices.check_token(token_query):
+                return 401, {"ok": False, "error": "missing or invalid token"}
+            qs = parse_qs(parsed.query)
+            try:
+                limit = int(qs.get("limit", ["50"])[0])
+            except (TypeError, ValueError, IndexError):
+                limit = 50  # default 50, hard cap 200
+            limit = max(1, min(200, limit))
+            items = service.recent_alerts(500)  # fetch room for `since` filtering
+            if not isinstance(items, list):
+                items = []
+            since = qs.get("since", [""])[0]
+            if since:
+                try:
+                    datetime.fromisoformat(since)  # must be a plausible ISO stamp
+                except (TypeError, ValueError):
+                    since = ""  # unusable filter: ignore it rather than fail
+            if since:
+                try:
+                    items = [a for a in items
+                             if isinstance(a, dict)
+                             and str(a.get("time", "")) >= since]
+                except Exception:
+                    pass  # filtering blew up: serve unfiltered rather than fail
+            return 200, {"ok": True, "alerts": items[-limit:]}
 
         if path == "/api/ingest" and method == "POST":
             body, error = _json_body(raw_body)

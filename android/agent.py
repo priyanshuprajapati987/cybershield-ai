@@ -23,6 +23,7 @@ import json
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -285,6 +286,88 @@ def register(cfg: Dict[str, Any], name: str = "Android") -> Dict[str, Any]:
     return {"ok": True, "device_id": device_id, "pc_url": pc}
 
 
+def fetch_alerts(cfg: Dict[str, Any], since: str = "", limit: int = 20) -> Dict[str, Any]:
+    """PC se naye alerts lao (token-authed GET /api/alerts). Never raises."""
+    pc = str(cfg.get("pc_url") or DEFAULT_PC).rstrip("/")
+    token = str(cfg.get("token") or "")
+    if not token:
+        return {"ok": False, "error": "token missing — `--register` chalao"}
+    q = f"token={urllib.parse.quote(token)}&limit={int(limit)}"
+    if since:
+        q += f"&since={urllib.parse.quote(since)}"
+    try:
+        return _get(f"{pc}/api/alerts?{q}")
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            return {"ok": False, "error": "token invalid — `--register` dobara chalao"}
+        return {"ok": False, "error": f"HTTP {e.code}: {e.reason}"}
+    except urllib.error.URLError as e:
+        return {"ok": False, "error": f"PC reachable nahi ({pc}): {e.reason}"}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)}
+
+
+def _notify(title: str, message: str) -> bool:
+    """Termux notification bhejo (agar termux-notification available hai)."""
+    try:
+        import subprocess
+        subprocess.run(
+            ["termux-notification", "--title", title, "--content", message[:280],
+             "--id", "cybershield-alert", "--priority", "high"],
+            capture_output=True, timeout=5,
+        )
+        return True
+    except Exception:
+        return False
+
+
+def run_alert_watch(cfg: Dict[str, Any], interval: int) -> None:
+    """PC ke high/critical alerts ko phone pe lao (poll loop, crash-free).
+
+    Pehla run baseline set karta hai (purane alerts notify NAHI hote);
+    uske baad sirf naye alerts notify hote hain. State config me save hota hai
+    (last_alert_time) taaki restart pe dobara notify na ho.
+    """
+    since = str(cfg.get("last_alert_time") or "")
+    first = not since
+    print(f"🔔 Alert watch -> {cfg.get('pc_url') or DEFAULT_PC} (interval {interval}s, Ctrl+C = stop)")
+    while True:
+        res = fetch_alerts(cfg, since=since, limit=30)
+        if not res.get("ok"):
+            print(f"  ❌ {res.get('error')}")
+        else:
+            alerts = res.get("alerts") or []
+            if first and alerts:
+                # baseline: sirf latest time yaad karo, purane alerts mat dikhao
+                since = str(alerts[-1].get("time") or "")
+                cfg["last_alert_time"] = since
+                save_cfg(cfg)
+                first = False
+                print(f"  ℹ️  {len(alerts)} existing alert(s) seen — baseline set, ab sirf naye notify honge.")
+            else:
+                new_count = 0
+                for a in alerts:
+                    t = str(a.get("time") or "")
+                    if t:
+                        since = t
+                    level = str(a.get("level") or "info")
+                    msg = str(a.get("message") or "")
+                    if level in ("high", "critical"):
+                        new_count += 1
+                        icon = "🚨" if level == "critical" else "⚠️"
+                        shown = _notify(f"CyberShield {level.upper()}", msg)
+                        print(f"  {icon} [{level}] {msg}" + (" (notification sent)" if shown else ""))
+                    else:
+                        print(f"  • [{level}] {msg}")
+                if since:
+                    cfg["last_alert_time"] = since
+                    save_cfg(cfg)
+                if new_count == 0 and alerts:
+                    print(f"  ℹ️  {len(alerts)} alert(s), koi high/critical nahi.")
+                first = False
+        time.sleep(max(10, interval))
+
+
 def check(cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Config + connectivity test (register/report ke bina)."""
     pc = str(cfg.get("pc_url") or DEFAULT_PC).rstrip("/")
@@ -339,6 +422,7 @@ def main(argv: Optional[list] = None) -> int:
     ap.add_argument("--once", action="store_true", help="single report, then exit")
     ap.add_argument("--check", action="store_true", help="connectivity/config check only")
     ap.add_argument("--register", action="store_true", help="register this device on the PC")
+    ap.add_argument("--alerts", action="store_true", help="watch PC alerts -> termux notifications")
     args = ap.parse_args(argv)
 
     cfg_path = Path(args.config)
@@ -362,6 +446,16 @@ def main(argv: Optional[list] = None) -> int:
         out = check(cfg)
         print(json.dumps(out, indent=2, default=str))
         return 0 if out.get("ok") else 1
+
+    if args.alerts:
+        if not cfg.get("token"):
+            print("⚠️  Token chahiye — PC pe `devices token` aur phir `--register` chalao.")
+            return 1
+        try:
+            run_alert_watch(cfg, max(10, args.interval))
+        except KeyboardInterrupt:
+            print("\n👋 Alert watch stopped.")
+        return 0
 
     if not cfg.get("device_id") or not cfg.get("token"):
         print("⚠️  Pehle register karo:\n"

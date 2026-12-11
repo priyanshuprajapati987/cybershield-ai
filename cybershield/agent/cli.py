@@ -160,6 +160,7 @@ def handle(command: str, parts: Optional[List[str]] = None) -> bool:
         print("  dashboard [port] [--lan] - local web dashboard (default 127.0.0.1:8787; --lan = phone access)")
         print("  blocklist [update|check <host>] - local threat blocklist (update = user-initiated)")
         print("  autorun [entries]      - audit auto-start entries (read-only; entries = full list)")
+        print("  fim [init]             - file integrity monitor (init = baseline; default = verify)")
         print("  devices [add|remove|token]      - multi-device registry (Android ready)")
         print("  tray [port]            - system-tray icon (needs: pip install pystray Pillow)")
         print("  (any other sentence)   - natural language question, e.g. 'abhi risk kya hai?'")
@@ -576,6 +577,36 @@ def handle(command: str, parts: Optional[List[str]] = None) -> bool:
             print(f"     {f.get('detail')}")
             print(f"     → {f.get('action')}")
         print("\n(read-only audit — kuch delete nahi hota. Full view: `autorun` entries list)")
+        return True
+    if cmd == "fim":
+        from cybershield.defense import integrity as fim
+        if args and args[0].lower() in {"init", "baseline"}:
+            res = fim.create_baseline()
+            if res.get("ok"):
+                print(f"✅ Baseline created: {res['count']} files -> {res['path']}")
+                print("   (legit edits ke baad dobara `fim init` se re-baseline karo)")
+            else:
+                print(f"❌ {res.get('error')}")
+            return True
+        res = fim.audit()
+        if not res.get("ok"):
+            print(f"❌ {res.get('error')}")
+            if "baseline" in str(res.get("error", "")).lower():
+                print("   Pehle baseline banao: `fim init`")
+            return True
+        if res.get("clean"):
+            print(f"✅ Integrity OK — {res.get('scanned')} files match the baseline.")
+            return True
+        print(
+            f"⚠️  Integrity mismatch: {res.get('changed_count')} changed, "
+            f"{res.get('removed_count')} removed, {res.get('added_count')} added "
+            f"(of {res.get('scanned')} scanned)\n"
+        )
+        for i, f in enumerate(res.get("findings", []), 1):
+            icon = {"high": "🔴", "medium": "🟡", "low": "🔵"}.get(f.get("level"), "•")
+            print(f"  {i}. {icon} [{f.get('level', '?').upper()} +{f.get('points', 0)}] {f.get('title')}")
+            print(f"     {f.get('detail')}")
+            print(f"     → {f.get('action')}")
         return True
     if cmd == "tray":
         from cybershield.agent.tray import run_tray, tray_available

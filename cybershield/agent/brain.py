@@ -10,7 +10,7 @@ KNOWN_COMMANDS = {
     "status", "connections", "ports", "processes", "netproc", "scan", "risk",
     "verify", "service", "alerts", "watch", "ask", "block", "unblock", "report",
     "config", "install", "uninstall", "protect", "help", "exit", "quit", "brain",
-    "explain", "blocklist", "devices", "tray", "autorun",
+    "explain", "blocklist", "devices", "tray", "autorun", "fim",
 }
 
 

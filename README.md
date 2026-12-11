@@ -52,6 +52,7 @@ python -m cybershield.agent.cli
 - `config` — show/create config
 - `blocklist [update|check <host>]` — local threat blocklist (feeds: urlhaus, feodotracker, stevenblack)
 - `autorun [entries]` — audit auto-start entries (registry Run keys + Startup folders, read-only)
+- `fim [init]` — file integrity monitor (init = baseline, default = verify against it)
 - `devices [add|remove|token|list]` — multi-device registry (Android-ready, local API)
 - `tray [port]` — system-tray icon (optional: `pip install pystray Pillow`)
 - `help` / `exit`
@@ -75,11 +76,14 @@ python -m cybershield.agent.cli dashboard 9000      # custom port
 python -m cybershield.agent.cli dashboard 8787 --lan  # LAN mode (phone access, token-protected API)
 ```
 - Dark single-page UI: risk score, findings, recent alerts, protection status, connection counts,
-  **risk trend sparkline** (last readings from `reports/risk_history.jsonl`, auto-refresh).
+  **risk trend sparkline** (last readings from `reports/risk_history.jsonl`, auto-refresh) and a
+  **daily risk card** (14-day min/avg/max bars from `history.daily_summary()`).
 - History API: `GET /api/history?limit=N` → `{readings, trend.points}`.
+- Alert feed (for the phone agent): `GET /api/alerts?token=&since=&limit=` → `{alerts}`
+  (token required, 401 otherwise).
 - Auto-refresh every 5s, fully offline (no CDN/external assets).
 - Default binds **127.0.0.1 only**; `--lan` binds 0.0.0.0 for the Android agent
-  (ingest/add endpoints still require the device token).
+  (ingest/add/alerts endpoints still require the device token).
 
 ## Threat blocklist (local, user-initiated)
 ```powershell
@@ -114,6 +118,8 @@ python agent.py              # report every 60s (battery/temp/network/risk)
 - Standalone stdlib script: `android/agent.py` (see `android/README.md` for full setup).
 - Collects battery, temperature, network type + a local 0–100 device-health risk,
   then `POST /api/ingest` to your PC dashboard. No cloud, no account, LAN only.
+- `--alerts` mode: polls `GET /api/alerts` and fires **Termux notifications** for new
+  high/critical alerts (baseline on first run, no re-notify on restart).
 - PC pe dashboard **LAN mode** se chalao: `dashboard 8787 --lan`.
 
 ## Startup / autorun audit (read-only)
@@ -125,6 +131,19 @@ python -m cybershield.agent.cli autorun entries   # full entry list
 - Flags: missing targets (hijack-prone), Temp/Downloads paths, encoded/hidden PowerShell,
   `mshta`/`regsvr32`+URL tricks, user-writable targets — max 8 findings, strongest first.
 - **Read-only** — nothing is deleted or modified; actions always say "verify first".
+
+## File integrity monitor (FIM) — tool self-protection
+```powershell
+python -m cybershield.agent.cli fim init    # create baseline (sha256 of critical files)
+python -m cybershield.agent.cli fim         # verify current files against baseline
+```
+
+- Watches all `cybershield/**/*.py`, `scripts/*.py`, `config.json`, `run_service.cmd`
+  (baseline in `data/fim_baseline.json`, gitignored).
+- Detects **changed / removed / added** files since the baseline → high/medium/low findings
+  with old→new SHA-256 and safe actions (verify with git, restore, re-baseline).
+- Purpose: the security tool detects if **it itself** was silently altered (tamper alert).
+- Never modifies watched files; `fim init` is the only writer (baseline file).
 
 ## System tray (optional)
 ```powershell
@@ -168,6 +187,9 @@ python -m cybershield.agent.cli --uninstall  # remove auto-start
 - [x] Android agent v0 (Termux status reporter -> PC hub, LAN ingest)
 - [x] Startup/autorun audit (read-only, suspicious-entry findings)
 - [x] Risk history + dashboard trend sparkline (`/api/history`)
+- [x] File integrity monitor (FIM baseline + tamper detection, `fim` command)
+- [x] PC → phone alert push (`/api/alerts` + Android `--alerts` termux notifications)
+- [x] Dashboard daily risk summary card (14-day min/avg/max)
 - [ ] Android agent (network protection)
 - [x] Local dashboard (live risk + alerts)
 - [x] Central dashboard & multi-device management (device list + online/offline)

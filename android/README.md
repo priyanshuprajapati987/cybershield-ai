@@ -70,10 +70,25 @@ Register hote hi phone **dashboard pe "Pixel/Android" device** ke roop me dikhne
 | `--register` | PC pe device add + `config.json` save (token, device_id) |
 | `--check` | Config + PC connectivity + sample status (JSON) |
 | `--once` | Ek report bhejkar exit |
+| `--alerts` | PC ke high/critical alerts → Termux notifications (poll loop) |
 | `--pc URL` | PC dashboard URL (default `http://127.0.0.1:8787`) |
 | `--token T` | devices API token |
 | `--interval N` | Report interval seconds (default 60, min 10) |
 | `--config PATH` | config path (default `android/config.json` ke bagal me) |
+
+## Alert push (PC → phone)
+
+```sh
+python ~/cybershield-agent.py --alerts              # watch mode (Ctrl+C = stop)
+python ~/cybershield-agent.py --alerts --interval 30
+```
+
+- PC ke dashboard se `GET /api/alerts` (token-authed) poll karta hai.
+- **Pehla run baseline set karta hai** — purane alerts notify nahi hote; uske baad sirf
+  **naye** high/critical alerts → `termux-notification` (agar available ho, warna console print).
+- State `config.json` me `last_alert_time` se save hota hai — restart pe dobara notify nahi hote.
+- Termux notification ke liye `pkg install termux-api` + Termux:API app chahiye
+  (optional — agent bina notification ke bhi console pe alerts dikhata hai).
 
 ## Auto-start on phone (optional)
 
@@ -114,7 +129,7 @@ PC wala risk score (connections, processes, signatures) alag chalta hai.
 
 ## Roadmap (is file ka plan)
 
+- [x] PC → phone alert push (`--alerts` mode, termux-notification)
 - [ ] Background foreground-service wrapper (Termux ke bahar, native app)
 - [ ] Phone-side local alerts (Termux notification on high risk)
-- [ ] PC → phone push (jab PC pe high alert ho, phone pe notification)
 - [ ] Bluetooth/Wi-Fi based proximity trust (device nearby = trusted network)

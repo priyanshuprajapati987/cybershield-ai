@@ -39,3 +39,6 @@ android/config.json
 
 # Risk history time-series
 reports/risk_history.jsonl
+
+# FIM baseline (machine-specific, regenerate: fim init)
+data/fim_baseline.json

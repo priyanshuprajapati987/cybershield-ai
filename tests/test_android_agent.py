@@ -10,6 +10,8 @@ _SPEC = importlib.util.spec_from_file_location(
 )
 agent = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(agent)  # type: ignore[union-attr]
+# Test runner ka stdout cp1252 hota hai — emoji prints ko safe banayo
+agent._force_utf8_output()
 
 
 class CollectorTests(unittest.TestCase):
@@ -99,7 +101,7 @@ class ApiTests(unittest.TestCase):
         self.assertFalse(out["ok"])
 
     def test_ingest_success_roundtrip_with_mock(self):
-        # mock the transport: register saves device_id, report sends status
+        # mock the transport AND save_cfg — real config.json ko kabhi mat chhoo
         calls = []
 
         def fake_post(url, payload):
@@ -108,26 +110,143 @@ class ApiTests(unittest.TestCase):
                 return {"ok": True, "device": {"id": "dev-1"}}
             return {"ok": True}
 
-        orig = agent._post
+        orig_post, orig_save = agent._post, agent.save_cfg
         agent._post = fake_post
+        agent.save_cfg = lambda cfg, path=None: None  # disk write mock
         try:
-            with tempfile.TemporaryDirectory() as tmp:
-                agent.DEFAULT_CONFIG = Path(tmp) / "config.json"
-                cfg = {"pc_url": "http://pc:8787", "token": "tok"}
-                res = agent.register(cfg, name="MyDroid")
-                self.assertTrue(res["ok"], res)
-                self.assertEqual(cfg["device_id"], "dev-1")
-                r2 = agent.report_once(cfg)
-                self.assertTrue(r2["ok"], r2)
+            cfg = {"pc_url": "http://pc:8787", "token": "tok"}
+            res = agent.register(cfg, name="MyDroid")
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(cfg["device_id"], "dev-1")
+            r2 = agent.report_once(cfg)
+            self.assertTrue(r2["ok"], r2)
         finally:
-            agent._post = orig
-            agent.DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "android" / "config.json"
+            agent._post, agent.save_cfg = orig_post, orig_save
         # second call was the ingest with token+device_id+status
         self.assertTrue(calls[1][0].endswith("/api/ingest"))
         body = calls[1][1]
         self.assertEqual(body["token"], "tok")
         self.assertEqual(body["device_id"], "dev-1")
         self.assertIn("risk", body["status"])
+
+
+class AlertWatchTests(unittest.TestCase):
+    def test_fetch_alerts_without_token(self):
+        res = agent.fetch_alerts({"pc_url": "http://127.0.0.1:1", "token": ""})
+        self.assertFalse(res["ok"])
+        self.assertIn("token", res["error"])
+
+    def test_fetch_alerts_unreachable_pc(self):
+        res = agent.fetch_alerts({"pc_url": "http://127.0.0.1:1", "token": "t"})
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["error"])
+
+    def test_fetch_alerts_happy_path_with_mock(self):
+        orig = agent._get
+
+        def fake_get(url):
+            self.assertIn("/api/alerts?", url)
+            self.assertIn("token=t", url)
+            self.assertIn("since=2026", url)
+            return {"ok": True, "alerts": [{"time": "2026-12-11T10:00:00", "level": "high", "message": "x"}]}
+
+        agent._get = fake_get
+        try:
+            res = agent.fetch_alerts({"pc_url": "http://pc:8787", "token": "t"}, since="2026-12-11T10:00:00")
+        finally:
+            agent._get = orig
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(res["alerts"]), 1)
+
+    def test_notify_never_raises_without_termux(self):
+        # Windows pe termux-notification nahi hai -> False, no exception
+        self.assertFalse(agent._notify("t", "m"))
+
+    def test_alert_watch_first_run_sets_baseline_without_notify(self):
+        # mock: alerts milte hain, pehla run baseline set kare, purane notify NAHI ho
+        calls = {"notify": 0, "sleeps": 0}
+        orig_fetch, orig_notify, orig_save = agent.fetch_alerts, agent._notify, agent.save_cfg
+
+        def fake_fetch(cfg, since="", limit=20):
+            return {"ok": True, "alerts": [
+                {"time": "2026-12-11T10:00:00", "level": "high", "message": "old alert"},
+                {"time": "2026-12-11T10:05:00", "level": "critical", "message": "old critical"},
+            ]}
+
+        def fake_notify(t, m):
+            calls["notify"] += 1
+            return True
+
+        def fake_save(cfg, path=None):
+            calls["saved"] = cfg.get("last_alert_time")
+
+        def fake_sleep(s):
+            calls["sleeps"] += 1
+            raise KeyboardInterrupt  # ek iteration ke baad stop
+
+        agent.fetch_alerts, agent._notify, agent.save_cfg = fake_fetch, fake_notify, fake_save
+        orig_sleep = agent.time.sleep
+        agent.time.sleep = fake_sleep
+        try:
+            cfg: Dict[str, Any] = {"pc_url": "http://pc:8787", "token": "t"}
+            try:
+                agent.run_alert_watch(cfg, 10)
+            except KeyboardInterrupt:
+                pass
+        finally:
+            agent.fetch_alerts, agent._notify, agent.save_cfg = orig_fetch, orig_notify, orig_save
+            agent.time.sleep = orig_sleep
+        # baseline set, purane alerts notify nahi hue
+        self.assertEqual(calls["notify"], 0)
+        self.assertEqual(cfg.get("last_alert_time"), "2026-12-11T10:05:00")
+        self.assertEqual(calls.get("saved"), "2026-12-11T10:05:00")
+        self.assertEqual(calls["sleeps"], 1)
+
+    def test_alert_watch_notifies_new_high_alert(self):
+        calls = {"notify": [], "saved": None}
+        orig_fetch, orig_notify, orig_save = agent.fetch_alerts, agent._notify, agent.save_cfg
+        state = {"n": 0}
+
+        def fake_fetch(cfg, since="", limit=20):
+            state["n"] += 1
+            if state["n"] == 1:
+                return {"ok": True, "alerts": [{"time": "2026-12-11T09:00:00", "level": "low", "message": "seed"}]}
+            return {"ok": True, "alerts": [
+                {"time": "2026-12-11T09:01:00", "level": "critical", "message": "new crit"},
+                {"time": "2026-12-11T09:02:00", "level": "info", "message": "new info"},
+            ]}
+
+        def fake_notify(t, m):
+            calls["notify"].append((t, m))
+            return True
+
+        def fake_save(cfg, path=None):
+            calls["saved"] = cfg.get("last_alert_time")
+
+        agent.fetch_alerts, agent._notify, agent.save_cfg = fake_fetch, fake_notify, fake_save
+
+        def fake_sleep(s):
+            if state["n"] >= 2:
+                raise KeyboardInterrupt
+            return None
+
+        orig_sleep = agent.time.sleep
+        agent.time.sleep = fake_sleep
+        try:
+            cfg: Dict[str, Any] = {"pc_url": "http://pc:8787", "token": "t",
+                                   "last_alert_time": "2026-12-11T09:00:00"}
+            try:
+                agent.run_alert_watch(cfg, 10)
+            except KeyboardInterrupt:
+                pass
+        finally:
+            agent.fetch_alerts, agent._notify, agent.save_cfg = orig_fetch, orig_notify, orig_save
+            agent.time.sleep = orig_sleep
+        # sirf critical wala notify hua, info nahi
+        self.assertEqual(len(calls["notify"]), 1)
+        self.assertIn("CRITICAL", calls["notify"][0][0])
+        self.assertEqual(cfg.get("last_alert_time"), "2026-12-11T09:02:00")
+        self.assertEqual(calls["saved"], "2026-12-11T09:02:00")
 
 
 if __name__ == "__main__":
