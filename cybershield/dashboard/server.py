@@ -7,11 +7,13 @@ assets (fully offline), read-only — it never changes anything on the device.
 from __future__ import annotations
 
 import json
+import socket
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
+from cybershield.analysis import history
 from cybershield.agent import installer, service
 from cybershield.console import force_utf8_output
 from cybershield.dashboard import devices
@@ -149,6 +151,13 @@ INDEX_HTML = """<!DOCTYPE html>
   </div>
 
   <div class="card">
+    <h2>Risk trend</h2>
+    <svg id="trend-svg" viewBox="0 0 300 70" preserveAspectRatio="none"
+         style="width:100%;height:70px;display:block"></svg>
+    <div class="detail" id="trend-note">no history yet</div>
+  </div>
+
+  <div class="card">
     <h2>Device activity</h2>
     <div class="stats">
       <div class="stat"><b id="conns">&mdash;</b><span>connections</span></div>
@@ -211,6 +220,24 @@ function color(sev) { return COLORS[sev] || "#8b949e"; }
 function setText(id, text) { document.getElementById(id).textContent = text; }
 function tag(level) {
   return '<span class="tag" style="color:' + color(level) + '">' + esc(level) + '</span>';
+}
+
+function renderTrend(d) {
+  var pts = (d.history && d.history.points) || [];
+  var svg = document.getElementById("trend-svg");
+  if (!pts.length) { svg.innerHTML = ""; setText("trend-note", "no history yet"); return; }
+  var w = 300, h = 70, n = pts.length, lx = 0, ly = 0;
+  var coords = pts.map(function (p, i) {
+    var x = n === 1 ? w : i * w / (n - 1);
+    var y = h - 3 - Math.max(0, Math.min(100, Number(p.score) || 0)) * (h - 6) / 100;
+    lx = x; ly = y;
+    return x.toFixed(1) + "," + y.toFixed(1);
+  }).join(" ");
+  svg.innerHTML = '<polyline points="' + coords +
+    '" fill="none" stroke="#3498db" stroke-width="2" vector-effect="non-scaling-stroke"/>' +
+    '<circle cx="' + lx.toFixed(1) + '" cy="' + ly.toFixed(1) + '" r="3" fill="#3498db"/>';
+  setText("trend-note", n + (n === 1 ? " reading" : " readings") +
+    " \u00b7 latest " + (Number(pts[n - 1].score) || 0) + "/100");
 }
 
 function render(d) {
@@ -294,6 +321,7 @@ function render(d) {
     chips.innerHTML = '<span class="empty">no listening ports reported</span>';
   }
 
+  renderTrend(d);
   setText("updated", "updated " + String(d.generated_at || "").replace("T", " ").slice(0, 19));
 }
 
@@ -428,6 +456,13 @@ def build_payload() -> Dict[str, Any]:
         ]
     except Exception as exc:
         payload["listening_ports"] = {"error": str(exc)}
+    try:
+        # Sparkline data: last ~48 readings downsampled to trend points.
+        hist = history.read_history(limit=48)
+        hist_readings = hist.get("readings") if hist.get("ok") else []
+        payload["history"] = history.trend(hist_readings, buckets=48)
+    except Exception as exc:
+        payload["history"] = {"ok": False, "points": [], "error": str(exc)}
     return payload
 
 
@@ -482,6 +517,22 @@ def route_api(
                     return 400, {"ok": False, "error": result.get("error", "add failed")}
                 return 200, {"ok": True, "device": result["device"]}
             return None
+
+        if path == "/api/history" and method == "GET":
+            raw_limits = parse_qs(parsed.query).get("limit", ["96"])
+            try:
+                limit = int(raw_limits[0])
+            except (TypeError, ValueError, IndexError):
+                limit = 96
+            limit = max(1, min(500, limit))  # default 96, cap 500
+            result = history.read_history(limit=limit)
+            if not result.get("ok"):
+                return 500, {"ok": False,
+                             "error": result.get("error", "read failed"),
+                             "readings": [], "trend": {"points": []}}
+            readings = result.get("readings") or []
+            return 200, {"ok": True, "readings": readings,
+                         "trend": history.trend(readings)}
 
         if path == "/api/ingest" and method == "POST":
             body, error = _json_body(raw_body)
@@ -572,13 +623,31 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         return
 
 
+def _lan_ip() -> str:
+    """Best-effort local LAN IP (no packets actually sent)."""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(("10.255.255.255", 1))  # unreachable by design -> picks route
+            return s.getsockname()[0]
+        finally:
+            s.close()
+    except Exception:
+        return "127.0.0.1"
+
+
 def run_dashboard(host: str = "127.0.0.1", port: int = 8787) -> None:
-    """Serve the local dashboard until Ctrl+C. Local device only (no remote bind)."""
+    """Serve the local dashboard until Ctrl+C. Local-only unless host overridden."""
     force_utf8_output()
     server = ThreadingHTTPServer((host, port), _DashboardHandler)
-    url = f"http://{host}:{port}/"
-    print(f"🛡️  CyberShield dashboard: {url}")
-    print("   Local only (127.0.0.1) — Ctrl+C to stop.")
+    if host in ("127.0.0.1", "localhost"):
+        print(f"🛡️  CyberShield dashboard: http://127.0.0.1:{port}/")
+        print("   Local only (127.0.0.1) — Ctrl+C to stop.")
+    else:
+        lan_ip = _lan_ip()
+        print(f"🛡️  CyberShield dashboard: http://{lan_ip}:{port}/")
+        print(f"   ⚠️  LAN mode — devices on your network can reach it (bind {host}).")
+        print("   Ingest/add API needs the token; stop with Ctrl+C.")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -51,6 +51,7 @@ python -m cybershield.agent.cli
 - `report` — save JSON report to `reports/`
 - `config` — show/create config
 - `blocklist [update|check <host>]` — local threat blocklist (feeds: urlhaus, feodotracker, stevenblack)
+- `autorun [entries]` — audit auto-start entries (registry Run keys + Startup folders, read-only)
 - `devices [add|remove|token|list]` — multi-device registry (Android-ready, local API)
 - `tray [port]` — system-tray icon (optional: `pip install pystray Pillow`)
 - `help` / `exit`
@@ -69,11 +70,16 @@ python -m unittest discover -s tests -v
 
 ## Local web dashboard
 ```powershell
-python -m cybershield.agent.cli dashboard        # http://127.0.0.1:8787
-python -m cybershield.agent.cli dashboard 9000   # custom port
+python -m cybershield.agent.cli dashboard           # http://127.0.0.1:8787 (local only)
+python -m cybershield.agent.cli dashboard 9000      # custom port
+python -m cybershield.agent.cli dashboard 8787 --lan  # LAN mode (phone access, token-protected API)
 ```
-- Dark single-page UI: risk score, findings, recent alerts, protection status, connection counts.
-- Auto-refresh every 5s, fully offline (no CDN/external assets), **localhost-only** (127.0.0.1).
+- Dark single-page UI: risk score, findings, recent alerts, protection status, connection counts,
+  **risk trend sparkline** (last readings from `reports/risk_history.jsonl`, auto-refresh).
+- History API: `GET /api/history?limit=N` → `{readings, trend.points}`.
+- Auto-refresh every 5s, fully offline (no CDN/external assets).
+- Default binds **127.0.0.1 only**; `--lan` binds 0.0.0.0 for the Android agent
+  (ingest/add endpoints still require the device token).
 
 ## Threat blocklist (local, user-initiated)
 ```powershell
@@ -97,6 +103,28 @@ python -m cybershield.agent.cli devices token    # shared local API token
 - Dashboard API: `GET/POST /api/devices`, `POST /api/ingest` (token-auth), `DELETE /api/devices/<id>`.
 - A device is **online** if it reported within 90s. The future Android agent will POST its
   status here — no cloud needed, the PC dashboard is the hub.
+
+## Android agent (Termux, local-only)
+```sh
+# phone pe (Termux): pkg install python
+python agent.py --register --pc http://<PC-LAN-IP>:8787 --token <devices-token>
+python agent.py --check      # connectivity test
+python agent.py              # report every 60s (battery/temp/network/risk)
+```
+- Standalone stdlib script: `android/agent.py` (see `android/README.md` for full setup).
+- Collects battery, temperature, network type + a local 0–100 device-health risk,
+  then `POST /api/ingest` to your PC dashboard. No cloud, no account, LAN only.
+- PC pe dashboard **LAN mode** se chalao: `dashboard 8787 --lan`.
+
+## Startup / autorun audit (read-only)
+```powershell
+python -m cybershield.agent.cli autorun           # audit: entries + suspicious findings
+python -m cybershield.agent.cli autorun entries   # full entry list
+```
+- Scans HKCU/HKLM `Run`/`RunOnce` (32- and 64-bit views) + user/common Startup folders.
+- Flags: missing targets (hijack-prone), Temp/Downloads paths, encoded/hidden PowerShell,
+  `mshta`/`regsvr32`+URL tricks, user-writable targets — max 8 findings, strongest first.
+- **Read-only** — nothing is deleted or modified; actions always say "verify first".
 
 ## System tray (optional)
 ```powershell
@@ -137,6 +165,9 @@ python -m cybershield.agent.cli --uninstall  # remove auto-start
 - [x] Threat blocklist (urlhaus / feodotracker / stevenblack, local cache)
 - [x] Multi-device registry + local ingest API (Android-ready)
 - [x] System tray icon (optional pystray)
+- [x] Android agent v0 (Termux status reporter -> PC hub, LAN ingest)
+- [x] Startup/autorun audit (read-only, suspicious-entry findings)
+- [x] Risk history + dashboard trend sparkline (`/api/history`)
 - [ ] Android agent (network protection)
 - [x] Local dashboard (live risk + alerts)
 - [x] Central dashboard & multi-device management (device list + online/offline)

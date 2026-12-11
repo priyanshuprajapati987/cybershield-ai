@@ -1,0 +1,384 @@
+"""CyberShield Android agent — local-only status reporter for the PC dashboard.
+
+Termux (ya kisi bhi Android Python) pe chalne wala chhota agent:
+  * device ka status collect karta hai (battery, temp, network, uptime)
+  * simple local risk score (0-100) nikalta hai
+  * PC ke dashboard ko `POST /api/ingest` se bhejta hai (token-auth)
+
+Koi cloud NAHI, koi account NAHI — sirf tera PC (LAN) hi hub hai.
+Stdlib only, kabhi crash nahi karta: har collector best-effort hai.
+
+First-time setup:
+  python agent.py --register --pc http://<PC-LAN-IP>:8787 --token <devices-token>
+  python agent.py                 # continuous reporting
+  python agent.py --once          # single report (test)
+  python agent.py --check         # config + connectivity check
+
+Defensive / authorized use only — ye tera apna device report karta hai.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+AGENT_NAME = "cybershield-android"
+DEFAULT_CONFIG = Path(__file__).resolve().parent / "config.json"
+DEFAULT_PC = "http://127.0.0.1:8787"
+DEFAULT_INTERVAL = 60  # seconds between reports
+REQUEST_TIMEOUT = 8  # seconds
+
+
+# --------------------------------------------------------------------------- #
+# Config (android/config.json — token yahan save hota hai, gitignored)
+# --------------------------------------------------------------------------- #
+def load_cfg(path: Path = DEFAULT_CONFIG) -> Dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_cfg(cfg: Dict[str, Any], path: Path = DEFAULT_CONFIG) -> None:
+    try:
+        path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    except OSError:
+        pass  # best-effort — config optional hai
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _force_utf8_output() -> None:
+    """Windows consoles cp1252 hote hain — emoji print karne ke liye."""
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+    except Exception:
+        pass
+
+
+# --------------------------------------------------------------------------- #
+# Collectors — best-effort, har ek best-effort (Android + Windows dono safe)
+# --------------------------------------------------------------------------- #
+def _read_text(path: str) -> Optional[str]:
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+
+
+def read_battery() -> Dict[str, Any]:
+    """Battery via sysfs (root-free) -> dumpsys fallback (Termux me chalta hai)."""
+    out: Dict[str, Any] = {"percent": None, "charging": None, "temp_c": None}
+
+    cap = _read_text("/sys/class/power_supply/battery/capacity")
+    if cap and cap.isdigit():
+        out["percent"] = int(cap)
+    status = _read_text("/sys/class/power_supply/battery/status")
+    if status:
+        out["charging"] = status.lower() in {"charging", "full"}
+    temp = _read_text("/sys/class/power_supply/battery/temp")
+    if temp and temp.lstrip("-").isdigit():
+        out["temp_c"] = round(int(temp) / 10.0, 1)
+
+    if out["percent"] is None or out["temp_c"] is None:
+        # dumpsys fallback (Android shell)
+        try:
+            import subprocess
+            r = subprocess.run(
+                ["dumpsys", "battery"], capture_output=True, text=True, timeout=2
+            )
+            for line in (r.stdout or "").splitlines():
+                line = line.strip()
+                if line.startswith("level:") and out["percent"] is None:
+                    v = line.split(":", 1)[1].strip()
+                    if v.isdigit():
+                        out["percent"] = int(v)
+                elif line.startswith("temperature:") and out["temp_c"] is None:
+                    v = line.split(":", 1)[1].strip()
+                    if v.isdigit():
+                        out["temp_c"] = round(int(v) / 10.0, 1)
+                elif line.startswith("status:") and out["charging"] is None:
+                    # 2 = Charging, 5 = Full
+                    v = line.split(":", 1)[1].strip()
+                    if v.isdigit():
+                        out["charging"] = int(v) in (2, 5)
+        except Exception:
+            pass
+    return out
+
+
+def read_thermal() -> Optional[float]:
+    """Max thermal-zone temp (milli-Celsius) -> deg C. None if unavailable."""
+    best: Optional[float] = None
+    try:
+        for zone in Path("/sys/class/thermal").glob("thermal_zone*/temp"):
+            v = _read_text(str(zone))
+            if v and v.lstrip("-").isdigit():
+                c = int(v) / 1000.0
+                if best is None or c > best:
+                    best = round(c, 1)
+    except Exception:
+        return None
+    return best
+
+
+def read_network() -> str:
+    """Default-route interface se wifi/cellular/none. Best-effort."""
+    raw = _read_text("/proc/net/route")
+    if not raw:
+        return "unknown"
+    for line in raw.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == "00000000":
+            iface = parts[0]
+            if iface.startswith(("wlan", "ap", "swlan")):
+                return "wifi"
+            if iface.startswith(("rmnet", "ccemni", "clat", "ccmni")):
+                return "cellular"
+            return "other"
+    return "none"
+
+
+def read_uptime() -> Optional[float]:
+    raw = _read_text("/proc/uptime")
+    if raw:
+        try:
+            return round(float(raw.split()[0]), 0)
+        except (ValueError, IndexError):
+            return None
+    return None
+
+
+def local_risk(battery: Dict[str, Any], temp_c: Optional[float], network: str) -> int:
+    """Simple defensive risk score (0-100, zyada = risky). Local rules only."""
+    score = 0
+    pct = battery.get("percent")
+    charging = battery.get("charging")
+
+    if network in ("none",):
+        score += 30
+    if pct is not None and charging is False:
+        if pct <= 5:
+            score += 40
+        elif pct <= 15:
+            score += 30
+    temps = [t for t in (battery.get("temp_c"), temp_c) if t is not None]
+    hot = max(temps) if temps else None
+    if hot is not None:
+        if hot >= 45:
+            score += 35
+        elif hot >= 42:
+            score += 20
+    return max(0, min(100, score))
+
+
+def risk_level(score: int) -> str:
+    if score >= 70:
+        return "high"
+    if score >= 40:
+        return "medium"
+    if score >= 15:
+        return "low"
+    return "ok"
+
+
+def collect_status() -> Dict[str, Any]:
+    """Ek complete status snapshot (PC ko bhejne ke liye). Kabhi raise nahi."""
+    try:
+        battery = read_battery()
+        temp = read_thermal()
+        network = read_network()
+        score = local_risk(battery, temp, network)
+        return {
+            "agent": AGENT_NAME,
+            "ts": _now(),
+            "risk": score,
+            "level": risk_level(score),
+            "battery_percent": battery.get("percent"),
+            "charging": battery.get("charging"),
+            "battery_temp_c": battery.get("temp_c"),
+            "thermal_max_c": temp,
+            "network": network,
+            "uptime_s": read_uptime(),
+        }
+    except Exception as e:  # noqa: BLE001 — collector kabhi crash nahi karta
+        return {"agent": AGENT_NAME, "ts": _now(), "risk": 0, "level": "ok", "error": str(e)}
+
+
+# --------------------------------------------------------------------------- #
+# PC API (LAN only — dashboard apna hi hai)
+# --------------------------------------------------------------------------- #
+def _post(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=body, headers={"Content-Type": "application/json"}, method="POST"
+    )
+    with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+
+
+def _get(url: str) -> Dict[str, Any]:
+    with urllib.request.urlopen(url, timeout=REQUEST_TIMEOUT) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+
+
+def report_once(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Ek status report bhejo. {"ok": False, "error"} on failure — raise nahi."""
+    pc = str(cfg.get("pc_url") or DEFAULT_PC).rstrip("/")
+    token = cfg.get("token") or ""
+    device_id = cfg.get("device_id") or ""
+    if not token or not device_id:
+        return {"ok": False, "error": "config incomplete — pehle `--register` chalao"}
+    status = collect_status()
+    try:
+        res = _post(
+            pc + "/api/ingest",
+            {"token": token, "device_id": device_id, "status": status},
+        )
+        if res.get("ok"):
+            return {"ok": True, "status": status}
+        return {"ok": False, "error": str(res.get("error") or "ingest rejected"), "status": status}
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            return {"ok": False, "error": "token invalid hai — `--register` dobara chalao"}
+        if e.code == 404:
+            return {"ok": False, "error": "device PC registry me nahi — `--register` chalao"}
+        return {"ok": False, "error": f"HTTP {e.code}: {e.reason}"}
+    except urllib.error.URLError as e:
+        return {"ok": False, "error": f"PC reachable nahi ({pc}): {e.reason}"}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)}
+
+
+def register(cfg: Dict[str, Any], name: str = "Android") -> Dict[str, Any]:
+    """PC pe device add karo aur device_id + token config me save karo."""
+    pc = str(cfg.get("pc_url") or DEFAULT_PC).rstrip("/")
+    token = cfg.get("token") or ""
+    if not token:
+        return {"ok": False, "error": "token chahiye (`python -m cybershield.agent.cli devices token`)"}
+    try:
+        res = _post(
+            pc + "/api/devices",
+            {"token": token, "name": name, "type": "android", "note": "termux agent"},
+        )
+    except urllib.error.URLError as e:
+        return {"ok": False, "error": f"PC reachable nahi ({pc}): {e.reason}"}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)}
+    if not res.get("ok"):
+        return {"ok": False, "error": str(res.get("error") or "register failed")}
+    device_id = str(res.get("device", {}).get("id") or "")
+    if not device_id:
+        return {"ok": False, "error": "PC se device_id nahi mila"}
+    cfg["device_id"] = device_id
+    save_cfg(cfg)
+    return {"ok": True, "device_id": device_id, "pc_url": pc}
+
+
+def check(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Config + connectivity test (register/report ke bina)."""
+    pc = str(cfg.get("pc_url") or DEFAULT_PC).rstrip("/")
+    out: Dict[str, Any] = {
+        "pc_url": pc,
+        "has_token": bool(cfg.get("token")),
+        "device_id": cfg.get("device_id") or None,
+        "sample": collect_status(),
+    }
+    try:
+        _get(pc + "/api/devices")
+        out["pc_reachable"] = True
+    except Exception as e:  # noqa: BLE001
+        out["pc_reachable"] = False
+        out["error"] = str(e)
+    out["ok"] = bool(out["pc_reachable"] and cfg.get("token") and cfg.get("device_id"))
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Main loop
+# --------------------------------------------------------------------------- #
+def run_loop(cfg: Dict[str, Any], interval: int) -> None:
+    print(f"🤖 CyberShield Android agent -> {cfg.get('pc_url') or DEFAULT_PC}")
+    print(f"   device_id={cfg.get('device_id')}  interval={interval}s  (Ctrl+C = stop)")
+    fails = 0
+    while True:
+        res = report_once(cfg)
+        if res.get("ok"):
+            s = res.get("status", {})
+            fails = 0
+            print(
+                f"  [{_now()[11:19]}] ✅ risk={s.get('risk')} "
+                f"batt={s.get('battery_percent')}% net={s.get('network')} "
+                f"temp={s.get('thermal_max_c') or s.get('battery_temp_c')}C"
+            )
+        else:
+            fails += 1
+            print(f"  [{_now()[11:19]}] ❌ {res.get('error')} (fail#{fails})")
+        time.sleep(max(10, interval))
+
+
+def main(argv: Optional[list] = None) -> int:
+    _force_utf8_output()
+    ap = argparse.ArgumentParser(description="CyberShield Android agent (local-only)")
+    ap.add_argument("--pc", help="PC dashboard URL, e.g. http://192.168.1.5:8787")
+    ap.add_argument("--token", help="devices API token (PC: `devices token`)")
+    ap.add_argument("--device-id", help="existing device id (skip register)")
+    ap.add_argument("--name", default="Android", help="device name at register")
+    ap.add_argument("--interval", type=int, default=DEFAULT_INTERVAL, help="seconds between reports")
+    ap.add_argument("--config", default=str(DEFAULT_CONFIG), help="config.json path")
+    ap.add_argument("--once", action="store_true", help="single report, then exit")
+    ap.add_argument("--check", action="store_true", help="connectivity/config check only")
+    ap.add_argument("--register", action="store_true", help="register this device on the PC")
+    args = ap.parse_args(argv)
+
+    cfg_path = Path(args.config)
+    cfg = load_cfg(cfg_path)
+    if args.pc:
+        cfg["pc_url"] = args.pc.rstrip("/")
+    if args.token:
+        cfg["token"] = args.token
+    if args.device_id:
+        cfg["device_id"] = args.device_id
+
+    if args.register:
+        res = register(cfg, name=args.name)
+        if res.get("ok"):
+            print(f"✅ Registered! device_id={res['device_id']} (config: {cfg_path})")
+            return 0
+        print(f"❌ {res.get('error')}")
+        return 1
+
+    if args.check:
+        out = check(cfg)
+        print(json.dumps(out, indent=2, default=str))
+        return 0 if out.get("ok") else 1
+
+    if not cfg.get("device_id") or not cfg.get("token"):
+        print("⚠️  Pehle register karo:\n"
+              f"  python agent.py --register --pc http://<PC-IP>:8787 --token <devices-token>")
+        return 1
+
+    if args.once:
+        res = report_once(cfg)
+        print(("✅ " if res.get("ok") else "❌ ") + str(res.get("error") or json.dumps(res.get("status", {}), default=str)))
+        return 0 if res.get("ok") else 1
+
+    try:
+        run_loop(cfg, max(10, args.interval))
+    except KeyboardInterrupt:
+        print("\n👋 Agent stopped.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

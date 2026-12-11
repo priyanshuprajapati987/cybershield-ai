@@ -3,6 +3,17 @@
 > Status: Planning draft · Platform: Android (API 26+) · Companion to the Windows MVP
 > Language note: Ye plan English me hai, Hinglish touches optional — same as repo style.
 
+## 0. Shipped already (v0 — Termux agent) ✅
+
+A dependency-free **v0 agent already ships** in `android/agent.py` (see `android/README.md`):
+runs in Termux, collects battery/temp/network + local device-health risk (0–100), and
+`POST /api/ingest` to the PC dashboard over LAN with the shared token. It proves the
+**PC-as-hub multi-device model** (device registry, online/offline, ingest API) with zero cloud.
+
+What v0 does NOT do (and the Kotlin plan below exists for): on-device traffic filtering,
+per-app logging, DNS proxy, local notifications. v0 = reporting + hub pairing; the app below
+= actual phone-side protection. Phase 4 (PC sync) is partially de-risked by v0.
+
 ## 1. Goal & Scope
 
 Bring the CyberShield AI principles to Android: **local-first, privacy-first, defensive-only**.

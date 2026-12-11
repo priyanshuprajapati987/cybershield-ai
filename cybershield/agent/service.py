@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from cybershield.analysis.history import record_reading
 from cybershield.analysis.risk import score_snapshot
 from cybershield.config import load_config
 from cybershield.console import force_utf8_output
@@ -153,6 +154,14 @@ def run_service(interval: Optional[int] = None, max_cycles: int = 0) -> None:
 
             risk = evaluate_snapshot(snap, new_conns=new_items)
             score = risk["score"]
+            try:
+                record_reading({
+                    "score": score,
+                    "level": risk.get("severity"),
+                    "alerts": len(risk.get("findings") or []),
+                })
+            except Exception:
+                pass  # history must NEVER break the service
 
             # Alerts: only on meaningful changes to avoid noise
             safe_ports = {80, 443, 53, 853, 8080, 8443, 8888}

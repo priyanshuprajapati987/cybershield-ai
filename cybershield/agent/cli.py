@@ -157,8 +157,9 @@ def handle(command: str, parts: Optional[List[str]] = None) -> bool:
         print("  stop <pid>             - stop a suspicious process (asks confirmation)")
         print("  quarantine <path>      - move a file into local quarantine (restorable)")
         print("  q-list / q-restore <id>- list / restore quarantined files")
-        print("  dashboard [port]       - local web dashboard (default http://127.0.0.1:8787)")
+        print("  dashboard [port] [--lan] - local web dashboard (default 127.0.0.1:8787; --lan = phone access)")
         print("  blocklist [update|check <host>] - local threat blocklist (update = user-initiated)")
+        print("  autorun [entries]      - audit auto-start entries (read-only; entries = full list)")
         print("  devices [add|remove|token]      - multi-device registry (Android ready)")
         print("  tray [port]            - system-tray icon (needs: pip install pystray Pillow)")
         print("  (any other sentence)   - natural language question, e.g. 'abhi risk kya hai?'")
@@ -437,14 +438,18 @@ def handle(command: str, parts: Optional[List[str]] = None) -> bool:
             return True
     if cmd == "dashboard":
         port = 8787
-        if args:
-            try:
-                port = int(args[0])
-            except ValueError:
-                print("Usage: dashboard [port]")
-                return True
+        lan = False
+        for a in args:
+            if a.lower() in {"--lan", "lan"}:
+                lan = True
+            else:
+                try:
+                    port = int(a)
+                except ValueError:
+                    print("Usage: dashboard [port] [--lan]")
+                    return True
         from cybershield.dashboard import run_dashboard
-        run_dashboard(port=port)
+        run_dashboard(host="0.0.0.0" if lan else "127.0.0.1", port=port)
         return True
     if cmd == "blocklist":
         from cybershield.threats import blocklist as bl
@@ -533,6 +538,44 @@ def handle(command: str, parts: Optional[List[str]] = None) -> bool:
             risk = (d.get("status") or {}).get("risk", "-")
             print(f"  {mark} {d.get('name')} [{d.get('type')}] id={d.get('id')} risk={risk} last_seen={d.get('last_seen') or 'never'}")
         print("\nCommands: devices add <name> | devices remove <id> | devices token")
+        return True
+    if cmd == "autorun":
+        from cybershield.analysis import autorun as ar
+        if args and args[0].lower() in {"entries", "list"}:
+            res = ar.list_entries()
+            if not res.get("ok"):
+                print(f"❌ {res.get('error') or 'scan failed'}")
+                return True
+            _print_table(
+                res.get("entries", []), ["name", "source", "command", "location"]
+            )
+            return True
+        res = ar.audit()
+        if not res.get("ok"):
+            print(f"❌ {res.get('error') or 'scan failed'}")
+            return True
+        entries = res.get("entries", [])
+        finds = res.get("findings", [])
+        print(f"Auto-start entries scanned: {res.get('scanned', len(entries))}")
+        if not entries:
+            print("  (kuch nahi mila — registry/folder read ho sakti hai?)")
+            return True
+        # group by source for a compact view
+        by_src: Dict[str, int] = {}
+        for e in entries:
+            by_src[e.get("source", "?")] = by_src.get(e.get("source", "?"), 0) + 1
+        for src, n in sorted(by_src.items()):
+            print(f"  {src}: {n}")
+        if not finds:
+            print("\n✅ No suspicious autorun entries found (read-only audit).")
+            return True
+        print(f"\n⚠️  {len(finds)} suspicious entr(y/ies):")
+        for i, f in enumerate(finds, 1):
+            icon = {"high": "🔴", "medium": "🟡", "low": "🔵"}.get(f.get("level"), "•")
+            print(f"  {i}. {icon} [{f.get('level', '?').upper()} +{f.get('points', 0)}] {f.get('title')}")
+            print(f"     {f.get('detail')}")
+            print(f"     → {f.get('action')}")
+        print("\n(read-only audit — kuch delete nahi hota. Full view: `autorun` entries list)")
         return True
     if cmd == "tray":
         from cybershield.agent.tray import run_tray, tray_available

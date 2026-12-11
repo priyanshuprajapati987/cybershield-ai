@@ -33,3 +33,9 @@ quarantine/
 data/blocklist.txt
 data/devices.json
 data/devices.token
+
+# Android agent local config (contains API token)
+android/config.json
+
+# Risk history time-series
+reports/risk_history.jsonl
