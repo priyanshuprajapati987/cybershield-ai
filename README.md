@@ -53,6 +53,8 @@ python -m cybershield.agent.cli
 - `blocklist [update|check <host>]` — local threat blocklist (feeds: urlhaus, feodotracker, stevenblack)
 - `autorun [entries]` — audit auto-start entries (registry Run keys + Startup folders, read-only)
 - `fim [init]` — file integrity monitor (init = baseline, default = verify against it)
+- `eventlog [hours]` — Windows Security log audit: failed logons, new users, admin adds, log cleared (Admin needed)
+- `digest [hours] [open]` — self-contained HTML security digest (alerts + risk + status cards)
 - `devices [add|remove|token|list]` — multi-device registry (Android-ready, local API)
 - `tray [port]` — system-tray icon (optional: `pip install pystray Pillow`)
 - `help` / `exit`
@@ -61,6 +63,24 @@ python -m cybershield.agent.cli
 ```powershell
 python -m unittest discover -s tests -v
 ```
+
+## Security digest (one-page HTML report)
+```powershell
+python -m cybershield.agent.cli digest          # last 24h -> reports/digest-*.html
+python -m cybershield.agent.cli digest 168 open # last 7 days + open in browser
+```
+- Self-contained dark HTML (zero external assets, all messages HTML-escaped): KPI cards
+  (alerts by level, latest/avg/max risk), 14-day daily risk table, recent alerts, plus
+  live status cards (blocklist, autorun, FIM, auto-start, devices).
+
+## Windows Security log audit
+```powershell
+python -m cybershield.agent.cli eventlog        # last 24h (Admin terminal recommended)
+python -m cybershield.agent.cli eventlog 168    # last 7 days
+```
+- Read-only `wevtutil` audit of your OWN machine: failed logons (4625 — brute-force
+  pattern detection ≥10/24h), new local users (4720), privileged group adds (4732),
+  audit-log-cleared (1102 → critical). Non-admin runs degrade to a clear hint.
 
 ## Containment (defensive, own device only)
 - `stop <pid>` — terminates a process after explicit confirmation (protected PIDs refused).
@@ -92,9 +112,13 @@ python -m cybershield.agent.cli blocklist check evil.example
 python -m cybershield.agent.cli blocklist status
 ```
 - Feeds: **urlhaus** (malware hosts), **feodotracker** (C2 IPs), **stevenblack** (ads/malware hosts).
+  > ℹ️ Since 2026-10-21 abuse.ch exports need a free **Auth-Key** (https://auth.abuse.ch/).
+  > Put the key in env `ABUSECH_AUTH_KEY` or `data/abusech.key` to re-enable urlhaus;
+  > feodotracker + stevenblack work without any key.
 - Cached in `data/blocklist.txt` (gitignored). Works offline once cached.
-- `update` only runs when **you** ask — never auto-fetches. Findings feed into `risk` scoring
-  ("Blocked-host connection" +20 points) for connections on your own device.
+- `update` only runs when **you** ask — never auto-fetches. Live integration: the
+  background `service` matches active + new connections against the blocklist every cycle
+  ("Blocked-host connection" findings, +20 points each) for connections on your own device.
 
 ## Multi-device registry (Android-ready)
 ```powershell
@@ -190,6 +214,9 @@ python -m cybershield.agent.cli --uninstall  # remove auto-start
 - [x] File integrity monitor (FIM baseline + tamper detection, `fim` command)
 - [x] PC → phone alert push (`/api/alerts` + Android `--alerts` termux notifications)
 - [x] Dashboard daily risk summary card (14-day min/avg/max)
+- [x] Blocklist live integration (service matches connections every cycle)
+- [x] Security digest report (`digest` — self-contained HTML, status cards)
+- [x] Windows Security log audit (`eventlog` — failed logins/user changes)
 - [ ] Android agent (network protection)
 - [x] Local dashboard (live risk + alerts)
 - [x] Central dashboard & multi-device management (device list + online/offline)

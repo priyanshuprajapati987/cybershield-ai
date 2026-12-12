@@ -79,6 +79,14 @@ def evaluate_snapshot(snap: Dict[str, Any], new_conns: Optional[List[Dict[str, A
             extra = findings_for(snap["top_net"])
         except Exception:
             extra = []
+    # Local threat blocklist: active + new connections ko blocklist se match karo
+    # (read-only; cache khali ho to findings_for_connections turant [] return karta hai)
+    try:
+        from cybershield.threats.blocklist import findings_for_connections
+        all_conns = list(snap.get("connections") or []) + list(new_conns or [])
+        extra.extend(findings_for_connections(all_conns))
+    except Exception:
+        pass
     report = score_snapshot(
         listening=snap["listening"],
         new_connections=new_conns or [],

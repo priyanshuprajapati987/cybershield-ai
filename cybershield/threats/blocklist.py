@@ -30,8 +30,10 @@ DEFAULT_CACHE_PATH = PROJECT_ROOT / "data" / "blocklist.txt"
 # Public, defensive-only threat intel feeds (safe for blocking on own device).
 DEFAULT_SOURCES: List[Dict[str, Any]] = [
     {
+        # abuse.ch exports need a free Auth-Key since 2026-10-21 (auth.abuse.ch).
+        # `{auth_key}` update ke waqt substitute hota hai (env/data file se).
         "name": "urlhaus-hosts",
-        "url": "https://urlhaus.abuse.ch/downloads/hostfile/",
+        "url": "https://urlhaus-api.abuse.ch/v2/files/exports/{auth_key}/hostfile.txt",
         "type": "hosts",  # hosts format -> domains
         "enabled": True,
     },
@@ -66,6 +68,19 @@ _SKIP = {
 _MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024  # 64 MiB safety cap per feed
 _MAX_FINDINGS = 10
 _USER_AGENT = "CyberShieldAI/1.0 (local defensive blocklist; user-initiated update)"
+AUTH_KEY_ENV = "ABUSECH_AUTH_KEY"
+AUTH_KEY_FILE = PROJECT_ROOT / "data" / "abusech.key"
+
+
+def _auth_key() -> str:
+    """Free abuse.ch Auth-Key: env var > data/abusech.key file ("" = missing)."""
+    key = os.environ.get(AUTH_KEY_ENV, "").strip()
+    if key:
+        return key
+    try:
+        return AUTH_KEY_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
 
 
 # --------------------------------------------------------------------------- #
@@ -402,6 +417,14 @@ def update_blocklist(
         try:
             if not url:
                 raise ValueError("missing url")
+            if "{auth_key}" in url:
+                key = _auth_key()
+                if not key:
+                    raise ValueError(
+                        "Auth-Key chahiye (free: https://auth.abuse.ch/) — "
+                        f"env {AUTH_KEY_ENV} ya {AUTH_KEY_FILE.name} me daalo"
+                    )
+                url = url.replace("{auth_key}", key)
             text = _fetch_text(url, timeout)
             entries = parse_hosts(text) if stype == "hosts" else parse_ips(text)
             if not entries:

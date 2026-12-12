@@ -42,3 +42,6 @@ reports/risk_history.jsonl
 
 # FIM baseline (machine-specific, regenerate: fim init)
 data/fim_baseline.json
+
+# abuse.ch Auth-Key (secret)
+data/abusech.key

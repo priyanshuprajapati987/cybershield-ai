@@ -161,6 +161,8 @@ def handle(command: str, parts: Optional[List[str]] = None) -> bool:
         print("  blocklist [update|check <host>] - local threat blocklist (update = user-initiated)")
         print("  autorun [entries]      - audit auto-start entries (read-only; entries = full list)")
         print("  fim [init]             - file integrity monitor (init = baseline; default = verify)")
+        print("  eventlog [hours]       - audit Security log: failed logins/user changes (needs Admin)")
+        print("  digest [hours] [open]  - HTML security digest report (alerts + risk + status cards)")
         print("  devices [add|remove|token]      - multi-device registry (Android ready)")
         print("  tray [port]            - system-tray icon (needs: pip install pystray Pillow)")
         print("  (any other sentence)   - natural language question, e.g. 'abhi risk kya hai?'")
@@ -465,7 +467,7 @@ def handle(command: str, parts: Optional[List[str]] = None) -> bool:
             for s in res.get("sources_ok", []):
                 print(f"   ✅ {s}")
             for f in res.get("sources_failed", []):
-                print(f"   ❌ {f.get('name')}: {f.get('error', '?')}")
+                print(f"   ❌ {f.get('source') or f.get('name')}: {f.get('error', '?')}")
             if not res.get("ok") and not res.get("sources_ok"):
                 print("   (network chahiye — offline machine pe local cache hi kaam karega)")
             return True
@@ -607,6 +609,110 @@ def handle(command: str, parts: Optional[List[str]] = None) -> bool:
             print(f"  {i}. {icon} [{f.get('level', '?').upper()} +{f.get('points', 0)}] {f.get('title')}")
             print(f"     {f.get('detail')}")
             print(f"     → {f.get('action')}")
+        return True
+    if cmd == "eventlog":
+        from cybershield.analysis import eventlog as el
+        hours = 24
+        for a in args:
+            try:
+                hours = max(1, min(int(a), 24 * 30))
+                break
+            except ValueError:
+                continue
+        res = el.audit(hours=hours)
+        if not res.get("ok"):
+            print(f"❌ {res.get('error')}")
+            return True
+        counts = res.get("counts", {})
+        entries = res.get("entries", [])
+        finds = res.get("findings", [])
+        print(f"Security events (last {hours}h): {len(entries)}")
+        if counts:
+            for eid, n in sorted(counts.items(), key=lambda kv: -kv[1]):
+                label = {4625: "failed logons", 4720: "user created",
+                         4732: "added to group", 1102: "audit log CLEARED"}.get(eid, "?")
+                print(f"  Event {eid} ({label}): {n}")
+        else:
+            print("  (koi matching event nahi — Security log me 4625/4720/4732/1102 nahi mile)")
+        if not finds:
+            print("\n✅ No suspicious security events found (read-only audit).")
+            return True
+        print(f"\n⚠️  {len(finds)} finding(s):")
+        for i, f in enumerate(finds, 1):
+            icon = {"critical": "🔴", "high": "🟠", "medium": "🟡", "low": "🔵"}.get(f.get("level"), "•")
+            print(f"  {i}. {icon} [{f.get('level', '?').upper()} +{f.get('points', 0)}] {f.get('title')}")
+            print(f"     {f.get('detail')}")
+            print(f"     → {f.get('action')}")
+        return True
+    if cmd == "digest":
+        from cybershield.reporting import generate
+        hours = 24
+        for a in args:
+            try:
+                hours = max(1, min(int(a), 24 * 30))
+                break
+            except ValueError:
+                continue
+        # ek page ka poora overview — best-effort har status card
+        extras: List[Dict[str, Any]] = []
+        try:
+            from cybershield.threats.blocklist import status as _bl
+            st = _bl()
+            extras.append({"title": "Threat blocklist", "rows": [
+                {"label": "Entries", "value": str(st.get("entries", 0))},
+                {"label": "Last updated", "value": st.get("last_updated") or "never"},
+            ]})
+        except Exception:
+            pass
+        try:
+            from cybershield.analysis import autorun as _ar
+            a_res = _ar.audit()
+            extras.append({"title": "Autorun audit", "rows": [
+                {"label": "Entries scanned", "value": str(a_res.get("scanned", 0))},
+                {"label": "Suspicious", "value": str(len(a_res.get("findings", [])))},
+            ]})
+        except Exception:
+            pass
+        try:
+            from cybershield.defense import integrity as _fim
+            f_res = _fim.audit()
+            extras.append({"title": "File integrity (FIM)", "rows": [
+                {"label": "Status", "value": "clean" if f_res.get("clean") else (
+                    f"{f_res.get('changed_count', 0)} changed / {f_res.get('removed_count', 0)} removed"
+                    if f_res.get("ok") else str(f_res.get("error", "?")))},
+                {"label": "Files watched", "value": str(f_res.get("scanned", 0))},
+            ]})
+        except Exception:
+            pass
+        try:
+            from cybershield.agent import installer as _ins
+            p_st = _ins.status()
+            extras.append({"title": "Protection", "rows": [
+                {"label": "Auto-start", "value": "installed" if p_st.get("installed") else "not installed"},
+                {"label": "Scheduled task", "value": "yes" if p_st.get("task_installed") else "no"},
+            ]})
+        except Exception:
+            pass
+        try:
+            from cybershield.dashboard import devices as _dev
+            sm = _dev.summary()
+            extras.append({"title": "Devices", "rows": [
+                {"label": "Total", "value": str(sm.get("total", 0))},
+                {"label": "Online", "value": str(sm.get("online", 0))},
+            ]})
+        except Exception:
+            pass
+        res = generate(hours=hours, extras=extras)
+        if not res.get("ok"):
+            print(f"❌ {res.get('error')}")
+            return True
+        print(f"📋 Digest ready: {res['path']}  ({res['bytes']} bytes, last {hours}h)")
+        if any(a.lower() == "open" for a in args):
+            import webbrowser
+            webbrowser.open("file:///" + str(res["path"]).replace("\\", "/"))
+            print("   Browser me khola ja raha hai...")
+        else:
+            print("   Open karne ke liye: `digest open` (ya file directly kholo)")
         return True
     if cmd == "tray":
         from cybershield.agent.tray import run_tray, tray_available
