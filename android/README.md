@@ -71,6 +71,7 @@ Register hote hi phone **dashboard pe "Pixel/Android" device** ke roop me dikhne
 | `--check` | Config + PC connectivity + sample status (JSON) |
 | `--once` | Ek report bhejkar exit |
 | `--alerts` | PC ke high/critical alerts → Termux notifications (poll loop) |
+| `--protect` | Network protection: active connections vs PC blocklist (monitor + alert) |
 | `--pc URL` | PC dashboard URL (default `http://127.0.0.1:8787`) |
 | `--token T` | devices API token |
 | `--interval N` | Report interval seconds (default 60, min 10) |
@@ -89,6 +90,22 @@ python ~/cybershield-agent.py --alerts --interval 30
 - State `config.json` me `last_alert_time` se save hota hai — restart pe dobara notify nahi hote.
 - Termux notification ke liye `pkg install termux-api` + Termux:API app chahiye
   (optional — agent bina notification ke bhi console pe alerts dikhata hai).
+
+## Network protection (`--protect`)
+
+```sh
+python ~/cybershield-agent.py --protect              # monitor loop (Ctrl+C = stop)
+python ~/cybershield-agent.py --protect --interval 30
+```
+
+- Phone ke **active connections** (`/proc/net/tcp` + `tcp6` — root nahi chahiye,
+  read-only) ko PC ke **threat blocklist** se check karta hai
+  (`GET /api/blocklist`, token-authed; PC offline ho to local cache fallback).
+- Match hit ho to **Termux notification** + console print (session me per-IP ek hi baar).
+- **Honest scope:** bina root/VPN ke doosre apps ke connections **block nahi hote** —
+  ye **monitor + alert** hai (detective control), preventive nahi. Blocking chahiye to
+  PC pe `block <ip>` (Windows Firewall, admin) use karo.
+- Cache: `android/blocklist.cache.json` (gitignored) — offline fallback.
 
 ## Auto-start on phone (optional)
 

@@ -55,6 +55,9 @@ python -m cybershield.agent.cli
 - `fim [init]` — file integrity monitor (init = baseline, default = verify against it)
 - `eventlog [hours]` — Windows Security log audit: failed logons, new users, admin adds, log cleared (Admin needed)
 - `digest [hours] [open]` — self-contained HTML security digest (alerts + risk + status cards)
+- `incident [hours] [open]` — HTML incident report (alerts + risk + eventlog + FIM + quarantine + blocklist + policy, sab ek jagah)
+- `policy [list|add|remove|check]` — allow/deny rules for process/domain/ip (`data/policy.json`, deny > allow)
+- `secrets [path]` — scan own files for hardcoded secrets (values masked, read-only)
 - `devices [add|remove|token|list]` — multi-device registry (Android-ready, local API)
 - `tray [port]` — system-tray icon (optional: `pip install pystray Pillow`)
 - `help` / `exit`
@@ -81,6 +84,38 @@ python -m cybershield.agent.cli eventlog 168    # last 7 days
 - Read-only `wevtutil` audit of your OWN machine: failed logons (4625 — brute-force
   pattern detection ≥10/24h), new local users (4720), privileged group adds (4732),
   audit-log-cleared (1102 → critical). Non-admin runs degrade to a clear hint.
+
+## Incident report (one HTML, sab kuch)
+```powershell
+python -m cybershield.agent.cli incident          # last 24h -> reports/incident-*.html
+python -m cybershield.agent.cli incident 168 open # last 7 days + open in browser
+```
+- Digest jaisa self-contained dark HTML par **incident focus**: alerts by level, latest/avg/max
+  risk, Windows Security eventlog findings, FIM integrity status, quarantine containment log,
+  blocklist + policy status — ek jagah (local-only, atomic write, sab HTML-escaped).
+
+## Allow/deny policy engine
+```powershell
+python -m cybershield.agent.cli policy                      # rules + counts
+python -m cybershield.agent.cli policy add deny ip 1.2.3.4  # deny rule
+python -m cybershield.agent.cli policy add allow process chrome.exe
+python -m cybershield.agent.cli policy add deny domain evil.example
+python -m cybershield.agent.cli policy check 1.2.3.4        # verdict: deny/allow/unknown
+python -m cybershield.agent.cli policy remove deny ip 1.2.3.4
+```
+- Rules `data/policy.json` (gitignored) me: `allow|deny × processes|domains|ips`.
+- Matching: IP exact + CIDR, domain exact + subdomain (parent match), process case-insensitive.
+  **Deny > allow** (safety first). Service har cycle pe deny-matched connections ko
+  high-severity findings me badalta hai — auto-block OFF, blocking tum confirmation se karte ho.
+
+## Secret exposure scan (apni hi files)
+```powershell
+python -m cybershield.agent.cli secrets           # scan project (skip .venv/tests/data/reports)
+python -m cybershield.agent.cli secrets some/dir  # scan a specific path
+```
+- Read-only pattern scan: AWS/GitHub/Google/Slack/Stripe tokens, JWT, private-key blocks,
+  hardcoded passwords, DB connection strings. **Values kabhi print nahi hote** (masked
+  preview: `abcd...(32 chars)`) — finding bolti hai credential rotate karo aur env var pe le jao.
 
 ## Containment (defensive, own device only)
 - `stop <pid>` — terminates a process after explicit confirmation (protected PIDs refused).
@@ -217,6 +252,9 @@ python -m cybershield.agent.cli --uninstall  # remove auto-start
 - [x] Blocklist live integration (service matches connections every cycle)
 - [x] Security digest report (`digest` — self-contained HTML, status cards)
 - [x] Windows Security log audit (`eventlog` — failed logins/user changes)
-- [ ] Android agent (network protection)
+- [x] Android agent (network protection: `--protect` connection monitor + `/api/blocklist`)
+- [x] Incident report (`incident` — alerts+eventlog+FIM+quarantine+policy ek HTML me)
+- [x] Allow/deny policy engine (`policy` — process/domain/ip rules, deny > allow)
+- [x] Secret exposure scan (`secrets` — hardcoded credential detection, masked output)
 - [x] Local dashboard (live risk + alerts)
 - [x] Central dashboard & multi-device management (device list + online/offline)

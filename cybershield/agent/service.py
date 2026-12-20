@@ -87,6 +87,14 @@ def evaluate_snapshot(snap: Dict[str, Any], new_conns: Optional[List[Dict[str, A
         extra.extend(findings_for_connections(all_conns))
     except Exception:
         pass
+    # Allow/deny policy engine: apne configured DENY rules se match karo
+    # (data/policy.json khali/missing ho to koi finding nahi — best-effort)
+    try:
+        from cybershield.defense.policy import findings_for_connections as policy_findings
+        all_conns = list(snap.get("connections") or []) + list(new_conns or [])
+        extra.extend(policy_findings(all_conns))
+    except Exception:
+        pass
     report = score_snapshot(
         listening=snap["listening"],
         new_connections=new_conns or [],

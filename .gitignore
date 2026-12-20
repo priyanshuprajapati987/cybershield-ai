@@ -25,6 +25,7 @@ reports/*.txt
 config.json
 reports/alerts.jsonl
 reports/.sigcache.json
+reports/*.html
 run_service.cmd
 
 quarantine/
@@ -34,8 +35,12 @@ data/blocklist.txt
 data/devices.json
 data/devices.token
 
+# Local policy rules (user-configured allow/deny)
+data/policy.json
+
 # Android agent local config (contains API token)
 android/config.json
+android/blocklist.cache.json
 
 # Risk history time-series
 reports/risk_history.jsonl

@@ -13,13 +13,23 @@ First-time setup:
   python agent.py                 # continuous reporting
   python agent.py --once          # single report (test)
   python agent.py --check         # config + connectivity check
+  python agent.py --protect       # network protection: connections vs blocklist
+
+Network protection (``--protect``): phone ke active connections (``/proc/net/tcp*``
+— root nahi chahiye) ko PC ke threat blocklist se check karta hai. Match mile to
+Termux notification + PC pe report jaata hai. **Honest scope:** bina root ke
+doosre apps ke connections BLOCK nahi ho sakte — ye monitor + alert hai
+(detective control), preventive nahi.
 
 Defensive / authorized use only — ye tera apna device report karta hai.
 """
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
+import socket
+import struct
 import sys
 import time
 import urllib.error
@@ -27,10 +37,11 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 AGENT_NAME = "cybershield-android"
 DEFAULT_CONFIG = Path(__file__).resolve().parent / "config.json"
+DEFAULT_BLOCKLIST_CACHE = Path(__file__).resolve().parent / "blocklist.cache.json"
 DEFAULT_PC = "http://127.0.0.1:8787"
 DEFAULT_INTERVAL = 60  # seconds between reports
 REQUEST_TIMEOUT = 8  # seconds
@@ -368,6 +379,273 @@ def run_alert_watch(cfg: Dict[str, Any], interval: int) -> None:
         time.sleep(max(10, interval))
 
 
+# --------------------------------------------------------------------------- #
+# Network protection (--protect): connections vs PC threat blocklist
+# Honest scope: bina root ke doosre apps ke connections block nahi hote —
+# ye MONITOR + ALERT hai (detective control), preventive nahi.
+# --------------------------------------------------------------------------- #
+def _hex_ip_v4(hex_str: str) -> Optional[str]:
+    """/proc/net/tcp ka hex IP -> dotted IPv4 (little-endian), None if bad."""
+    try:
+        if len(hex_str) != 8:
+            return None
+        return socket.inet_ntoa(struct.pack("<L", int(hex_str, 16)))
+    except (ValueError, OSError, struct.error):
+        return None
+
+
+def _hex_ip_v6(hex_str: str) -> Optional[str]:
+    """/proc/net/tcp6 ka 32-hex IP -> IPv6 string (4 little-endian words)."""
+    try:
+        if len(hex_str) != 32:
+            return None
+        raw = bytes.fromhex(hex_str)
+        words = b"".join(raw[i : i + 4][::-1] for i in range(0, 16, 4))
+        return socket.inet_ntop(socket.AF_INET6, words)
+    except (ValueError, OSError):
+        return None
+
+
+def _normalize_ip(ip: str) -> str:
+    """IPv4-mapped IPv6 (::ffff:1.2.3.4) ko plain IPv4 me badalo."""
+    try:
+        addr = ipaddress.ip_address(ip)
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+            return str(addr.ipv4_mapped)
+        return str(addr)
+    except ValueError:
+        return ip
+
+
+def parse_proc_net(text: str, proto: str = "tcp") -> List[Dict[str, Any]]:
+    """`/proc/net/tcp` ya `tcp6` ka content parse karo (pure, testable).
+
+    Har line se {proto, laddr, lport, raddr, rport, state} nikalta hai.
+    LISTEN (0A) aur khali remote entries skip hoti hain. Kabhi raise nahi.
+    """
+    out: List[Dict[str, Any]] = []
+    if not text:
+        return out
+    try:
+        for line in text.splitlines()[1:]:  # header skip
+            parts = line.split()
+            if len(parts) < 4:
+                continue
+            laddr_part, raddr_part, state = parts[1], parts[2], parts[3]
+            if state == "0A":  # LISTEN — koi remote hi nahi
+                continue
+            for field, addr_field in ((laddr_part, "laddr"), (raddr_part, "raddr")):
+                if ":" not in field:
+                    continue
+                hex_ip, hex_port = field.rsplit(":", 1)
+                try:
+                    port = int(hex_port, 16)
+                except ValueError:
+                    port = 0
+                if len(hex_ip) == 8:
+                    ip = _hex_ip_v4(hex_ip)
+                elif len(hex_ip) == 32:
+                    ip = _hex_ip_v6(hex_ip)
+                else:
+                    ip = None
+                if addr_field == "laddr":
+                    laddr, lport = ip or "", port
+                else:
+                    raddr, rport = ip or "", port
+            # remote khali / unspecified skip
+            if not raddr or raddr in ("0.0.0.0", "::", "0:0:0:0:0:0:0:0"):
+                continue
+            if not laddr:
+                laddr, lport = "", 0
+            out.append(
+                {
+                    "proto": proto,
+                    "laddr": laddr,
+                    "lport": lport,
+                    "raddr": _normalize_ip(raddr),
+                    "rport": rport,
+                    "state": state,
+                }
+            )
+    except Exception:
+        return out
+    return out
+
+
+def read_local_connections() -> List[Dict[str, Any]]:
+    """Phone ke active connections padho (`/proc/net/tcp` + `tcp6`).
+
+    Android/Linux pe root nahi chahiye (read-only procfs). Windows/GUI pe
+    ye files nahi hotin -> khali list (protect mode no-op ho jata hai).
+    """
+    out: List[Dict[str, Any]] = []
+    for fname, proto in (("/proc/net/tcp", "tcp"), ("/proc/net/tcp6", "tcp6")):
+        raw = _read_text(fname)
+        if raw:
+            out.extend(parse_proc_net(raw, proto=proto))
+    return out
+
+
+def load_blocklist_cache(path: Path = DEFAULT_BLOCKLIST_CACHE) -> List[str]:
+    """PC se aayi hui blocklist ka local cache (offline fallback)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            return [str(x) for x in data if isinstance(x, str)][:5000]
+        if isinstance(data, dict) and isinstance(data.get("entries"), list):
+            return [str(x) for x in data["entries"] if isinstance(x, str)][:5000]
+    except Exception:
+        pass
+    return []
+
+
+def save_blocklist_cache(
+    entries: Iterable[str], path: Path = DEFAULT_BLOCKLIST_CACHE
+) -> None:
+    try:
+        path.write_text(
+            json.dumps({"entries": sorted(set(entries)), "ts": _now()}),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass  # best-effort
+
+
+def fetch_blocklist(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """PC se blocklist lao (GET /api/blocklist, token-authed).
+
+    PC reachable nahi to cache fallback. Returns
+    ``{"ok": bool, "entries": [...], "source": "pc"|"cache"|"none"}``.
+    """
+    pc = str(cfg.get("pc_url") or DEFAULT_PC).rstrip("/")
+    token = str(cfg.get("token") or "")
+    if token:
+        try:
+            res = _get(f"{pc}/api/blocklist?token={urllib.parse.quote(token)}")
+            if res.get("ok") and isinstance(res.get("entries"), list):
+                entries = [str(e) for e in res["entries"] if isinstance(e, str)]
+                save_blocklist_cache(entries)
+                return {"ok": True, "entries": entries, "source": "pc"}
+        except Exception:
+            pass  # offline -> cache fallback
+    cached = load_blocklist_cache()
+    if cached:
+        return {"ok": True, "entries": cached, "source": "cache"}
+    return {"ok": False, "entries": [], "source": "none",
+            "error": "blocklist unavailable (PC offline aur cache khali)"}
+
+
+def check_ip(ip: str, entries: Iterable[str]) -> Optional[str]:
+    """IP ko entries (exact + CIDR) se check karo -> matched entry ya None."""
+    try:
+        addr = ipaddress.ip_address(_normalize_ip(str(ip or "")))
+    except ValueError:
+        return None
+    for entry in entries:
+        entry = str(entry).strip()
+        if not entry:
+            continue
+        try:
+            if "/" in entry:
+                if addr in ipaddress.ip_network(entry, strict=False):
+                    return entry
+            elif ipaddress.ip_address(entry) == addr:
+                return entry
+        except ValueError:
+            continue  # domain entries phone pe match nahi hote (IP-only check)
+    return None
+
+
+def check_connections(
+    connections: List[Dict[str, Any]], entries: Iterable[str]
+) -> Dict[str, Any]:
+    """Active connections ko blocklist se check karo (never raises).
+
+    Returns ``{"ok", "checked", "entries", "hits": [{raddr, rport, proto}]}``.
+    """
+    try:
+        entries = [str(e) for e in entries]
+        hits: List[Dict[str, Any]] = []
+        seen: Set[str] = set()
+        for conn in connections or []:
+            if not isinstance(conn, dict):
+                continue
+            ip = str(conn.get("raddr") or "")
+            if not ip or ip in seen:
+                continue
+            matched = check_ip(ip, entries)
+            if matched:
+                seen.add(ip)
+                hits.append(
+                    {
+                        "raddr": ip,
+                        "rport": conn.get("rport"),
+                        "proto": conn.get("proto"),
+                        "matched": matched,
+                    }
+                )
+        return {
+            "ok": True,
+            "checked": len(connections or []),
+            "entries": len(entries),
+            "hits": hits,
+        }
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e), "checked": 0, "entries": 0, "hits": []}
+
+
+def protect_snapshot(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Ek protect pass: blocklist (pc/cache) + connections + hits. Never raises."""
+    try:
+        bl = fetch_blocklist(cfg)
+        conns = read_local_connections()
+        res = check_connections(conns, bl.get("entries") or [])
+        res["blocklist_source"] = bl.get("source")
+        if not bl.get("ok"):
+            res["ok"] = False
+            res["error"] = bl.get("error")
+        return res
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e), "checked": 0, "entries": 0, "hits": []}
+
+
+def run_protect(cfg: Dict[str, Any], interval: int) -> None:
+    """Protect monitor loop (crash-free): naye hits pe notify + print.
+
+    Har cycle me blocklist re-fetch hoti hai (PC pe blocklist update ho to
+    phone ko bhi pata chale). Session me ek hi baar notify hota hai per IP.
+    """
+    notified: Set[str] = set()
+    print(f"🛡️  Protect mode -> blocklist from {cfg.get('pc_url') or DEFAULT_PC} "
+          f"(interval {interval}s, Ctrl+C = stop)")
+    print("   Scope: monitor + alert (root ke bina block nahi hota).")
+    while True:
+        snap = protect_snapshot(cfg)
+        if not snap.get("ok"):
+            print(f"  ❌ {snap.get('error')}")
+        else:
+            hits = snap.get("hits") or []
+            fresh = [h for h in hits if h.get("raddr") not in notified]
+            for h in fresh:
+                notified.add(str(h.get("raddr")))
+                ip = h.get("raddr")
+                shown = _notify(
+                    "CyberShield protect: threat IP active",
+                    f"{ip}:{h.get('rport')} ({h.get('proto')}) matches blocklist "
+                    f"entry '{h.get('matched')}'",
+                )
+                print(f"  🚨 HIT {ip}:{h.get('rport')} -> {h.get('matched')}"
+                      + (" (notification sent)" if shown else ""))
+            if not hits:
+                print(f"  [{_now()[11:19]}] ✅ {snap.get('checked')} conn(s), "
+                      f"{snap.get('entries')} entries, 0 hits "
+                      f"(src={snap.get('blocklist_source')})")
+            elif not fresh:
+                print(f"  [{_now()[11:19]}] ⚠️  {len(hits)} known hit(s) active "
+                      f"(already notified)")
+        time.sleep(max(10, interval))
+
+
 def check(cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Config + connectivity test (register/report ke bina)."""
     pc = str(cfg.get("pc_url") or DEFAULT_PC).rstrip("/")
@@ -423,6 +701,8 @@ def main(argv: Optional[list] = None) -> int:
     ap.add_argument("--check", action="store_true", help="connectivity/config check only")
     ap.add_argument("--register", action="store_true", help="register this device on the PC")
     ap.add_argument("--alerts", action="store_true", help="watch PC alerts -> termux notifications")
+    ap.add_argument("--protect", action="store_true",
+                    help="network protection: active connections vs PC blocklist (monitor + alert)")
     args = ap.parse_args(argv)
 
     cfg_path = Path(args.config)
@@ -455,6 +735,16 @@ def main(argv: Optional[list] = None) -> int:
             run_alert_watch(cfg, max(10, args.interval))
         except KeyboardInterrupt:
             print("\n👋 Alert watch stopped.")
+        return 0
+
+    if args.protect:
+        if not cfg.get("token"):
+            print("⚠️  Token chahiye — PC pe `devices token` aur phir `--register` chalao.")
+            return 1
+        try:
+            run_protect(cfg, max(10, args.interval))
+        except KeyboardInterrupt:
+            print("\n👋 Protect mode stopped.")
         return 0
 
     if not cfg.get("device_id") or not cfg.get("token"):

@@ -163,6 +163,9 @@ def handle(command: str, parts: Optional[List[str]] = None) -> bool:
         print("  fim [init]             - file integrity monitor (init = baseline; default = verify)")
         print("  eventlog [hours]       - audit Security log: failed logins/user changes (needs Admin)")
         print("  digest [hours] [open]  - HTML security digest report (alerts + risk + status cards)")
+        print("  incident [hours] [open]- HTML incident report (alerts+eventlog+FIM+quarantine)")
+        print("  policy [list|add|remove|check] - allow/deny rules (process/domain/ip)")
+        print("  secrets [path]         - scan own files for hardcoded secrets (masked output)")
         print("  devices [add|remove|token]      - multi-device registry (Android ready)")
         print("  tray [port]            - system-tray icon (needs: pip install pystray Pillow)")
         print("  (any other sentence)   - natural language question, e.g. 'abhi risk kya hai?'")
@@ -713,6 +716,91 @@ def handle(command: str, parts: Optional[List[str]] = None) -> bool:
             print("   Browser me khola ja raha hai...")
         else:
             print("   Open karne ke liye: `digest open` (ya file directly kholo)")
+        return True
+    if cmd == "incident":
+        from cybershield.reporting import incident as inc
+        hours = 24
+        for a in args:
+            try:
+                hours = max(1, min(int(a), 24 * 30))
+                break
+            except ValueError:
+                continue
+        res = inc.generate(hours=hours)
+        if not res.get("ok"):
+            print(f"❌ {res.get('error')}")
+            return True
+        print(f"🧾 Incident report ready: {res['path']}  ({res['bytes']} bytes, last {hours}h)")
+        print("   (alerts + risk + eventlog + FIM + quarantine + blocklist + policy — sab ek jagah)")
+        if any(a.lower() == "open" for a in args):
+            import webbrowser
+            webbrowser.open("file:///" + str(res["path"]).replace("\\", "/"))
+            print("   Browser me khola ja raha hai...")
+        else:
+            print("   Open karne ke liye: `incident open` (ya file directly kholo)")
+        return True
+    if cmd == "policy":
+        from cybershield.defense import policy as pol
+        sub = (args[0].lower() if args else "list")
+        if sub in ("add", "remove") and len(args) >= 4:
+            side, kind, value = args[1].lower(), args[2].lower(), args[3]
+            res = (pol.add_rule if sub == "add" else pol.remove_rule)(side, kind, value)
+            icon = "✅" if res.get("ok") else "❌"
+            print(f"{icon} {res.get('message') or res.get('error')}")
+            return True
+        if sub == "check" and len(args) >= 2:
+            target = args[1]
+            # process ya host? dot/IP wala host hai, warna process
+            import re as _re
+            is_host = bool(_re.search(r"[.\d]", target))
+            res = pol.check_host(target) if is_host else pol.check_process(target)
+            verdict = res.get("verdict", "unknown")
+            icon = {"deny": "🔴", "allow": "🟢"}.get(verdict, "⚪")
+            print(f"{icon} {target} -> {verdict}"
+                  + (f" (rule: {res.get('matched')})" if res.get("matched") else ""))
+            return True
+        if sub == "help" or (sub in ("add", "remove") and len(args) < 4):
+            print("Usage:")
+            print("  policy                          - list rules + status")
+            print("  policy add deny ip 1.2.3.4      - add rule (allow|deny, processes|domains|ips)")
+            print("  policy add allow domain example.com")
+            print("  policy remove deny ip 1.2.3.4   - remove a rule")
+            print("  policy check 1.2.3.4            - verdict for host/process (deny > allow)")
+            return True
+        st = pol.status()
+        if not st.get("ok"):
+            print(f"❌ {st.get('error')}")
+            return True
+        print(f"policy: {st['total']} rule(s)  ({st['path']})")
+        for side in ("allow", "deny"):
+            for kind in ("processes", "domains", "ips"):
+                n = st[side][kind]
+                if n:
+                    print(f"  {side:5} {kind:10}: {n}")
+        if st["total"] == 0:
+            print("  (khali — `policy add deny ip <ip>` se shuru karo)")
+        else:
+            print("\nVerify: `policy check <host|process>`  |  Edit: `policy add/remove ...`")
+        return True
+    if cmd == "secrets":
+        from cybershield.scanner import secrets as sec
+        paths = [a for a in args if a.lower() != "open"] or None
+        res = sec.scan(paths=paths)
+        if not res.get("ok"):
+            print(f"❌ {res.get('error')}")
+            return True
+        finds = res.get("findings", [])
+        print(f"🔐 Secrets scan: {res['scanned']} file(s) scanned, "
+              f"{res['files_flagged']} flagged, {len(finds)} finding(s)")
+        if not finds:
+            print("✅ No hardcoded secrets found (read-only scan, values never shown).")
+            return True
+        for i, f in enumerate(finds, 1):
+            icon = {"critical": "🔴", "high": "🟠", "medium": "🟡", "low": "🔵"}.get(f.get("level"), "•")
+            print(f"  {i}. {icon} [{f.get('level', '?').upper()} +{f.get('points', 0)}] {f.get('title')}")
+            print(f"     {f.get('detail')}")
+            print(f"     → {f.get('action')}")
+        print("\n(Values masked hain — rotate the credential, then remove it from the file.)")
         return True
     if cmd == "tray":
         from cybershield.agent.tray import run_tray, tray_available

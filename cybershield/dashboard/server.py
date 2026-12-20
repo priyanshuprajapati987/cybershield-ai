@@ -590,6 +590,25 @@ def route_api(
                     pass  # filtering blew up: serve unfiltered rather than fail
             return 200, {"ok": True, "alerts": items[-limit:]}
 
+        if path == "/api/blocklist" and method == "GET":
+            # Android protect mode ke liye: local blocklist (IP entries) taaki
+            # phone apne level pe connections check kar sake (token-authed).
+            if not devices.check_token(token_query):
+                return 401, {"ok": False, "error": "missing or invalid token"}
+            try:
+                from cybershield.threats import blocklist as bl_mod
+
+                entries = sorted(bl_mod.load_blocklist())
+                st = bl_mod.status()
+                return 200, {
+                    "ok": True,
+                    "entries": entries,
+                    "count": len(entries),
+                    "last_updated": st.get("last_updated"),
+                }
+            except Exception as exc:  # noqa: BLE001
+                return 500, {"ok": False, "error": str(exc)}
+
         if path == "/api/ingest" and method == "POST":
             body, error = _json_body(raw_body)
             if error:

@@ -249,5 +249,145 @@ class AlertWatchTests(unittest.TestCase):
         self.assertEqual(calls["saved"], "2026-12-11T09:02:00")
 
 
+# --------------------------------------------------------------------------- #
+# Network protection (--protect)
+# --------------------------------------------------------------------------- #
+# Sample /proc/net/tcp (header + rows). IPv4 hex = little-endian:
+#   0100007F -> 127.0.0.1, 06060606 -> 6.6.6.6, 08080808 -> 8.8.8.8
+PROC_NET_TCP = """\
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:1F90 06060606:1B6C 01 00000000:00000000 00:00000000 00000000     0        0 12345 1 0000000000000000 100 0 0 10 0
+   1: 0100007F:1F90 08080808:01BB 01 00000000:00000000 00:00000000 00000000     0        0 12346 1 0000000000000000 100 0 0 10 0
+   2: 00000000:0050 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 12347 1 0000000000000000 100 0 0 10 0
+   3: 0100007F:1F90 00000000:0000 01 00000000:00000000 00:00000000 00000000     0        0 12348 1 0000000000000000 100 0 0 10 0
+"""
+
+# tcp6: IPv4-mapped ::ffff:6.6.6.6 (words little-endian) — 06060606 in word4
+PROC_NET_TCP6 = """\
+  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000000000000000000000000000:1F90 0000000000000000FFFF000006060606:1B6C 01 00000000:00000000 00:00000000 00000000     0        0 12349 1 0000000000000000 100 0 0 10 0
+"""
+
+
+class ProtectParseTests(unittest.TestCase):
+    def test_hex_ip_v4(self):
+        self.assertEqual(agent._hex_ip_v4("0100007F"), "127.0.0.1")
+        self.assertEqual(agent._hex_ip_v4("06060606"), "6.6.6.6")
+        self.assertIsNone(agent._hex_ip_v4("zz"))
+        self.assertIsNone(agent._hex_ip_v4("123"))
+
+    def test_hex_ip_v6_mapped(self):
+        ip = agent._hex_ip_v6("0000000000000000FFFF000006060606")
+        self.assertIsNotNone(ip)
+        self.assertEqual(agent._normalize_ip(ip), "6.6.6.6")
+
+    def test_normalize_ip_v4_passthrough(self):
+        self.assertEqual(agent._normalize_ip("8.8.8.8"), "8.8.8.8")
+
+    def test_parse_proc_net_filters(self):
+        conns = agent.parse_proc_net(PROC_NET_TCP, proto="tcp")
+        remotes = {(c["raddr"], c["rport"]) for c in conns}
+        # LISTEN (0A) row skipped; remote 0.0.0.0 row skipped
+        self.assertIn(("6.6.6.6", 7020), remotes)
+        self.assertIn(("8.8.8.8", 443), remotes)
+        self.assertEqual(len(conns), 2)
+
+    def test_parse_proc_net_tcp6(self):
+        conns = agent.parse_proc_net(PROC_NET_TCP6, proto="tcp6")
+        self.assertEqual(len(conns), 1)
+        self.assertEqual(conns[0]["raddr"], "6.6.6.6")
+        self.assertEqual(conns[0]["rport"], 7020)
+
+    def test_parse_proc_net_never_raises(self):
+        for bad in ("", None, "garbage\nlines\nwithout\nenough", "x"):
+            self.assertEqual(agent.parse_proc_net(bad), [])  # type: ignore[arg-type]
+
+    def test_read_local_connections_never_raises(self):
+        # Windows pe /proc missing -> empty list, no exception
+        self.assertIsInstance(agent.read_local_connections(), list)
+
+
+class ProtectBlocklistTests(unittest.TestCase):
+    def test_check_ip_exact_and_cidr(self):
+        entries = ["6.6.6.6", "10.0.0.0/8"]
+        self.assertEqual(agent.check_ip("6.6.6.6", entries), "6.6.6.6")
+        self.assertEqual(agent.check_ip("10.1.2.3", entries), "10.0.0.0/8")
+        self.assertIsNone(agent.check_ip("8.8.8.8", entries))
+
+    def test_check_ip_ignores_domain_entries(self):
+        self.assertIsNone(agent.check_ip("6.6.6.6", ["evil.example"]))
+
+    def test_check_ip_junk_never_raises(self):
+        for bad in ("", "not-an-ip", None, "999.999.999.999"):
+            self.assertIsNone(agent.check_ip(bad, ["6.6.6.6"]))  # type: ignore[arg-type]
+
+    def test_check_connections_hits(self):
+        conns = agent.parse_proc_net(PROC_NET_TCP, proto="tcp")
+        res = agent.check_connections(conns, ["6.6.6.6"])
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["checked"], 2)
+        self.assertEqual(len(res["hits"]), 1)
+        self.assertEqual(res["hits"][0]["raddr"], "6.6.6.6")
+        self.assertEqual(res["hits"][0]["matched"], "6.6.6.6")
+
+    def test_check_connections_clean(self):
+        conns = agent.parse_proc_net(PROC_NET_TCP, proto="tcp")
+        res = agent.check_connections(conns, ["9.9.9.9"])
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["hits"], [])
+
+    def test_check_connections_never_raises(self):
+        self.assertFalse(agent.check_connections(None, None)["ok"] is None)  # shape
+        res = agent.check_connections(["junk"], ["6.6.6.6"])  # type: ignore[list-item]
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["hits"], [])
+
+    def test_blocklist_cache_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "bl.json"
+            agent.save_blocklist_cache(["6.6.6.6", "8.8.8.8"], p)
+            entries = agent.load_blocklist_cache(p)
+            self.assertEqual(sorted(entries), ["6.6.6.6", "8.8.8.8"])
+
+    def test_blocklist_cache_missing_and_corrupt(self):
+        self.assertEqual(agent.load_blocklist_cache(Path("Z:/nope.json")), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "bl.json"
+            p.write_text("{broken", encoding="utf-8")
+            self.assertEqual(agent.load_blocklist_cache(p), [])
+
+    def test_fetch_blocklist_falls_back_to_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "bl.json"
+            agent.save_blocklist_cache(["6.6.6.6"], p)
+            orig = agent.load_blocklist_cache
+            agent.load_blocklist_cache = lambda path=p: ["6.6.6.6"]
+            try:
+                # unreachable PC + token present -> cache fallback
+                res = agent.fetch_blocklist({"pc_url": "http://127.0.0.1:1", "token": "t"})
+            finally:
+                agent.load_blocklist_cache = orig
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["source"], "cache")
+            self.assertEqual(res["entries"], ["6.6.6.6"])
+
+    def test_fetch_blocklist_no_token_no_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            orig = agent.load_blocklist_cache
+            agent.load_blocklist_cache = lambda path=None: []
+            try:
+                res = agent.fetch_blocklist({"pc_url": "http://127.0.0.1:1", "token": ""})
+            finally:
+                agent.load_blocklist_cache = orig
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["source"], "none")
+            self.assertIn("error", res)
+
+    def test_protect_snapshot_never_raises(self):
+        res = agent.protect_snapshot({"pc_url": "http://127.0.0.1:1", "token": ""})
+        for key in ("ok", "checked", "entries", "hits"):
+            self.assertIn(key, res)
+
+
 if __name__ == "__main__":
     unittest.main()
