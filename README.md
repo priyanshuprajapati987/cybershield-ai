@@ -235,6 +235,22 @@ python -m cybershield.agent.cli --uninstall  # remove auto-start
 - Config file: `cybershield/config.json` (auto-created, gitignored).
 - Alerts: `reports/alerts.jsonl` (gitignored).
 
+## Agent Skills (GitHub workflow)
+
+This repo ships **[Agent Skills](skills/README.md)** — SKILL.md files that teach
+any coding agent (Claude Code, OpenCode, Copilot, Cursor) to do GitHub work properly:
+
+| Skill | Trigger |
+|---|---|
+| `github-pr-create` | "create a PR" → branch, conventional title, structured body, CI watch |
+| `github-pr-review` | "review PR #N" → checkout, **run tests**, checklist, verdict |
+| `github-issue-triage` | "triage issues" → label, dedupe, repro templates, close with reason |
+| `github-release` | "cut a release" → semver, changelog, green-tree, `gh release create` |
+| `github-ci-fix` | "CI is red" → failed logs → classify → local repro → re-run failed only |
+| `github-repo-growth` | "more stars" → honest visibility work (README, topics, templates) |
+
+Copy `skills/<name>/` into your agent's skills dir — see [skills/README.md](skills/README.md).
+
 ## Roadmap
 - [x] Real-time alerts & background agent
 - [x] Better detection rules / anomaly scoring
