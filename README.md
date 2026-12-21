@@ -1,5 +1,10 @@
 # CyberShield AI (Jarvis-style, local-first)
 
+[![tests](https://github.com/priyanshuprajapati987/cybershield-ai/actions/workflows/tests.yml/badge.svg)](https://github.com/priyanshuprajapati987/cybershield-ai/actions/workflows/tests.yml)
+![platform](https://img.shields.io/badge/platform-Windows%20%C2%B7%20Termux-2ea44f)
+![python](https://img.shields.io/badge/python-3.12-blue)
+![style](https://img.shields.io/badge/stdlib%20%2B%20psutil-only-ff9900)
+
 Local-first cybersecurity agent MVP for **your own devices** (Windows first).
 It scans, monitors, scores risk, explains findings, and can block suspicious connections using Windows Firewall (confirmation required).
 
@@ -250,6 +255,12 @@ any coding agent (Claude Code, OpenCode, Copilot, Cursor) to do GitHub work prop
 | `github-repo-growth` | "more stars" → honest visibility work (README, topics, templates) |
 
 Copy `skills/<name>/` into your agent's skills dir — see [skills/README.md](skills/README.md).
+
+## Contributing & security
+
+- Bugs/features → use the issue templates; PRs follow [CONTRIBUTING.md](CONTRIBUTING.md)
+  (test-first, stdlib + psutil, defensive-only scope).
+- Security-sensitive reports → [SECURITY.md](SECURITY.md) (private, not public issues).
 
 ## Roadmap
 - [x] Real-time alerts & background agent
