@@ -327,8 +327,13 @@ class IntegrityTests(unittest.TestCase):
         self.assertTrue(paths)
         self.assertTrue(all(p.exists() for p in paths))
         self.assertTrue(any("cybershield" in p.parts for p in paths))
-        self.assertTrue(any(p.name == "config.json" for p in paths))
         self.assertTrue(any(p.suffix == ".py" for p in paths))
+        # config.json is gitignored (machine-local) — fresh checkouts (CI) don't
+        # have it; assert the watch set matches what actually exists on disk.
+        cfg = PROJECT_ROOT / "config.json"
+        self.assertEqual(
+            any(p.name == "config.json" for p in paths), cfg.is_file()
+        )
         skip = {"__pycache__", ".venv", ".git", "data", "reports", "quarantine"}
         for p in paths:
             self.assertFalse(skip & set(p.parts), p)
