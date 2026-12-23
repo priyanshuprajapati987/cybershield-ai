@@ -5,6 +5,9 @@
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![style](https://img.shields.io/badge/stdlib%20%2B%20psutil-only-ff9900)
 
+> 📄 **License — personal use only:** free for **one individual** on their own devices — see [LICENSE](LICENSE).
+> **Commercial / industry / organizational use requires a paid license** (coming soon). The code stays source-available; the paid edition will add the production features drafted in [`content/`](content/).
+
 Local-first cybersecurity agent MVP for **your own devices** (Windows first).
 It scans, monitors, scores risk, explains findings, and can block suspicious connections using Windows Firewall (confirmation required).
 
