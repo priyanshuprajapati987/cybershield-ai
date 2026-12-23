@@ -263,6 +263,7 @@ Copy `skills/<name>/` into your agent's skills dir — see [skills/README.md](sk
 
 - Bugs/features → use the issue templates; PRs follow [CONTRIBUTING.md](CONTRIBUTING.md)
   (test-first, stdlib + psutil, defensive-only scope).
+- Release history → [CHANGELOG.md](CHANGELOG.md).
 - Security-sensitive reports → [SECURITY.md](SECURITY.md) (private, not public issues).
 
 ## Roadmap
