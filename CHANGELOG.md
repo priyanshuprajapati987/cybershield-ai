@@ -24,6 +24,8 @@ batch commit.
 - CLI dispatch tests for the Batch-5 commands (`tests/test_cli_dispatch.py`):
   help/policy/secrets/incident — hermetic (temp policy file, planted-token
   scan, mocked report generation)
+- README Demo section with real dashboard + incident report screenshots
+  (`docs/assets/dashboard.png`, `docs/assets/incident-report.png`)
 
 ### Fixed
 - `test_default_watch_paths` now compares against on-disk reality instead of

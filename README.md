@@ -36,6 +36,18 @@ python -m cybershield.agent.cli
 > If `python` is not on PATH, use your install path, e.g.
 > `C:\Users\<you>\AppData\Local\Programs\Python\Python312\python.exe`
 
+## Demo
+
+**Dashboard** (`dashboard` → `http://127.0.0.1:8787`) — live risk score, trend sparkline,
+daily risk bars, device activity:
+
+![CyberShield dashboard: risk score 61 HIGH with 5 findings, risk trend sparkline, daily risk bars and device activity (200 connections, 44 listening ports)](docs/assets/dashboard.png)
+
+**Incident report** (`incident` → one self-contained HTML) — alerts by level, risk
+latest/avg/max, security events, recent alerts:
+
+![CyberShield incident report: 201 alerts (5 critical, 6 high), risk 75/62/100, eventlog status and recent alerts list](docs/assets/incident-report.png)
+
 ## Commands
 - `status` — system snapshot
 - `connections` / `ports` — network view
